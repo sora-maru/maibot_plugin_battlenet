@@ -57,15 +57,19 @@ class CallbackHandler(BaseHTTPRequestHandler):
         self.connection.settimeout(10)
         origin = self.headers.get("Origin")
         expected_host = f"127.0.0.1:{self.server.server_port}"
-        if (origin != ORIGIN or self.headers.get("Host") != expected_host
-                or self.path != self.server.attempt.path):
-            self._headers(403)
-            return
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 65536 or self.headers.get("Transfer-Encoding"):
                 raise LoginError("回调大小错误")
             body = self.rfile.read(length)
+            if len(body) != length:
+                raise LoginError("回调被截断")
+            # Drain the bounded request before rejecting. Closing with unread
+            # POST bytes can reset the socket before the 403 reaches Windows.
+            if (origin != ORIGIN or self.headers.get("Host") != expected_host
+                    or self.path != self.server.attempt.path):
+                self._headers(403)
+                return
             with self.server.callback_lock:
                 if getattr(self.server, "consumed", False):
                     self._headers(409, cors=True)
