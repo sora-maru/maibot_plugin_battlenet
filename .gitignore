@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/
+data/
+dist/
+bnet-login-*.json
+*.sqlite3*
+credential.*
+*.log

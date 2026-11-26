@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>战网管理</title>
+<style>
+:root{font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;color-scheme:light dark;--bg:#f3f6fa;--panel:#fff;--text:#18283d;--muted:#64748b;--line:#dbe3ed;--accent:#0768b6;--danger:#a52d38}
+:root.dark{--bg:#121923;--panel:#1c2735;--text:#e0e8f2;--muted:#a6b6cb;--line:#34445a;--accent:#68bbff;--danger:#ff9aa4}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1180px;margin:auto;padding:20px}h1{font-size:23px;margin:0}h2{font-size:17px;margin:0 0 12px}.muted{color:var(--muted)}header,.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:15px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;margin:14px 0}.note{padding:10px 12px;border-left:3px solid var(--accent);background:var(--panel);margin:12px 0}button,input,select,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:8px 10px}button{cursor:pointer}button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:wait}.primary{background:var(--accent);color:#fff}.danger{color:var(--danger)}input[type=search]{flex:1;min-width:160px}textarea{width:100%;resize:vertical;min-height:88px}label{display:grid;gap:6px;margin:10px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:650px}th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line)}td small{display:block;color:var(--muted)}.error{color:var(--danger);white-space:pre-wrap}.status{font-size:17px;font-weight:650}.messages{max-height:350px;overflow:auto}.message{padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere;white-space:pre-wrap}.message small{display:block;color:var(--muted)}details summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.confirm{padding:12px;border:1px solid var(--danger);border-radius:5px;margin:10px 0}[hidden]{display:none!important}@media(max-width:760px){main{padding:12px}.grid{grid-template-columns:1fr}.panel{padding:12px}header{align-items:flex-start}button{min-height:40px}}
+</style></head>
+<body><main>
+<header><div><h1>战网管理</h1><div class="muted">国服好友、在线状态与文本私聊 · 实验版 0.1.0</div></div><button id="reload">刷新页面数据</button></header>
+<div class="note">首次使用请先验证登录和好友查询。自动回复默认关闭，仅对配置白名单中的好友生效。</div>
+<div id="error" class="error" role="alert"></div><div id="notice" role="status"></div>
+<section class="panel"><div id="connection" class="status">正在读取连接状态…</div><p id="identity" class="muted"></p>
+<div class="bar"><button id="connect" class="primary">连接 / 发起登录</button><button id="disconnect">断开</button><button id="logout" class="danger">退出账号</button></div>
+<div id="confirmation" class="confirm" hidden><p id="confirm-text"></p><button id="confirm-yes" class="danger">确认操作</button> <button id="confirm-no">取消</button></div>
+</section>
+<details class="panel" id="login-panel"><summary>官方登录交接</summary>
+<p>连接后等待“官方网页登录”，生成并保存本次请求，在电脑运行辅助程序，再导入结果。请求约 4 分钟过期。</p>
+<div class="bar"><button id="export-login">生成登录请求</button><label>选择辅助程序生成的结果文件<input id="login-file" type="file" accept=".json,application/json"></label></div>
+<label id="request-box" hidden>登录请求（敏感，全选复制到 bnet-login-request.json）<textarea id="login-request" readonly spellcheck="false"></textarea></label>
+<label>登录结果（敏感，仅粘贴辅助程序输出）<textarea id="login-result" maxlength="48000" autocomplete="off" spellcheck="false"></textarea></label>
+<button id="import-login" class="primary">校验并导入登录结果</button>
+<p class="muted">辅助程序命令见插件 README；不要公开请求文件、结果文件或数据目录。退出账号会删除插件保存的票据。</p>
+</details>
+<section class="panel"><h2>好友列表</h2><div class="bar"><input id="search" type="search" placeholder="搜索 BattleTag、备注或账号 ID" aria-label="搜索好友"><select id="status" aria-label="筛选状态"><option value="all">全部状态</option><option>在线</option><option>离开</option><option>忙碌</option><option>离线</option><option>未知</option></select><button id="refresh-friends">从战网刷新</button><span id="friend-count" class="muted"></span></div>
+<div class="tablewrap"><table><thead><tr><th>好友</th><th>状态</th><th>游戏 / 详情</th><th>操作</th></tr></thead><tbody id="friends"><tr><td colspan="4">正在读取…</td></tr></tbody></table></div></section>
+<section class="grid"><div class="panel"><h2>文本消息</h2><label>战网好友账号 ID<input id="peer" inputmode="numeric" placeholder="在好友列表中选择"></label><div class="bar"><button id="read-messages">读取本地记录</button><button id="history">补拉战网历史</button><button id="more-history" hidden>继续补拉</button></div><div id="messages" class="messages"></div></div>
+<div class="panel"><h2>手动发送</h2><p class="muted">目标需要加入配置中的“主动发送好友白名单”。超时后先查记录，不要立即重发。</p><label>消息内容<textarea id="content" maxlength="1024" placeholder="仅支持文本"></textarea></label><button id="send" class="primary">发送给选定好友</button><div id="send-confirm" class="confirm" hidden><p id="send-description"></p><button id="send-yes" class="primary">确认发送</button> <button id="send-no">取消</button></div><hr><button id="clear-history" class="danger">清空当前账号本地消息</button></div></section>
+<details class="panel"><summary>连接事件</summary><pre id="events"></pre></details>
+</main><script>
+(()=>{'use strict';const $=id=>document.getElementById(id);let queue=Promise.resolve(),generation=0,cursor='',confirmAction=null,selectedSend=null;
+function request(kind,name,args={}){const result=queue.then(async()=>{await maibot.ready;return maibot[kind](name,args)});queue=result.catch(()=>{});return result}
+function error(e){$('error').textContent=e?.message||String(e||'')}
+function notice(s){$('notice').textContent=s||''}
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function act(name,args={},after=true){error('');const r=await request('action',name,args);if(after)await load();return r}
+async function loadFriends(){const g=++generation;const r=await request('query','friends',{query:$('search').value,status:$('status').value});if(g!==generation)return;$('friend-count').textContent=`${r.friends.length} 位`;$('friends').innerHTML=r.friends.length?r.friends.map(f=>`<tr><td>${esc(f.battle_tag)}<small>${esc(f.note)} · ${esc(f.id)}</small></td><td>${esc(f.status)}${f.cached?'（缓存）':''}</td><td>${esc(f.game)}<small>${esc(f.details)}</small></td><td><button data-peer="${esc(f.id)}">选择</button> <button data-presence="${esc(f.id)}">查状态</button></td></tr>`).join(''):'<tr><td colspan="4">没有匹配的好友；首次登录后请刷新。</td></tr>'}
+async function load(){error('');const s=await request('query','status');$('connection').textContent=s.state;$('identity').textContent=`账号：${s.battle_tag||'未登录'} ${s.account_id||''} · 自动回复：${s.gateway_enabled?'已开启':'关闭'}${s.last_error?' · '+s.last_error:''}`;$('events').textContent=(s.events||[]).map(e=>`${new Date(e.time*1000).toLocaleString()} ${e.event} ${e.error||''}`).join('\n');if(s.login_pending)$('login-panel').open=true;await loadFriends()}
+async function messages(){const r=await request('query','messages',{peer:$('peer').value.trim()});$('messages').innerHTML=r.messages.length?r.messages.map(m=>`<div class="message"><small>${m.direction==='in'?'收到':'发出'} · ${esc(m.peer)} · ${m.time?new Date(m.time*1000).toLocaleString():'时间未验证'}${m.historical?' · 历史同步':''}</small>${esc(m.text)}</div>`).join(''):'<p class="muted">暂无本地消息</p>'}
+function bind(id,fn){$(id).onclick=async()=>{const b=$(id);b.disabled=true;try{await fn()}catch(e){error(e)}finally{b.disabled=false}}}
+function confirm(text,fn){$('confirm-text').textContent=text;confirmAction=fn;$('confirmation').hidden=false;window.scrollTo({top:0,behavior:'smooth'})}
+bind('reload',load);bind('connect',()=>act('connect'));bind('disconnect',()=>act('disconnect'));
+bind('logout',()=>confirm('退出账号并删除插件保存的登录票据？本地消息保留。',()=>act('logout')));
+bind('confirm-yes',async()=>{const fn=confirmAction;confirmAction=null;$('confirmation').hidden=true;if(fn)await fn()});bind('confirm-no',()=>{$('confirmation').hidden=true;confirmAction=null});
+bind('export-login',async()=>{const r=await request('action','login_request');$('login-request').value=JSON.stringify(r,null,2);$('request-box').hidden=false;$('login-request').focus();$('login-request').select();notice('请复制请求内容并保存为 bnet-login-request.json，立即运行辅助程序。')});
+$('login-file').onchange=async e=>{const file=e.target.files[0];if(!file)return;if(file.size>48000){error('结果文件过大');return}$('login-result').value=await file.text()};
+bind('import-login',async()=>{await act('login_import',{payload:$('login-result').value},false);$('login-result').value='';$('login-file').value='';$('login-request').value='';$('request-box').hidden=true;notice('已提交登录结果，请稍后刷新连接状态。');await load()});
+bind('refresh-friends',()=>act('refresh'));let debounce;$('search').oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>loadFriends().catch(error),300)};$('status').onchange=()=>loadFriends().catch(error);
+$('friends').onclick=async e=>{const peer=e.target.dataset.peer,p=e.target.dataset.presence;try{if(peer){$('peer').value=peer;cursor='';$('more-history').hidden=true;await messages()}if(p){await act('presence',{peer:p})}}catch(err){error(err)}};
+bind('read-messages',messages);async function history(more){const r=await act('history',{peer:$('peer').value.trim(),cursor:more?cursor:''},false);cursor=r.cursor||'';$('more-history').hidden=!cursor;await messages()};bind('history',()=>history(false));bind('more-history',()=>history(true));
+bind('send',()=>{const peer=$('peer').value.trim(),content=$('content').value;if(!/^\d+$/.test(peer)||!content.trim())throw Error('请选择好友并填写消息');selectedSend={peer,content};$('send-description').textContent=`将向账号 ${peer} 发送：${content}`;$('send-confirm').hidden=false});
+bind('send-no',()=>{selectedSend=null;$('send-confirm').hidden=true});bind('send-yes',async()=>{const payload=selectedSend;selectedSend=null;$('send-confirm').hidden=true;if(!payload)return;await act('send',payload,false);$('content').value='';notice('战网服务端已受理消息。');await messages()});
+bind('clear-history',()=>confirm('清空当前账号本地消息记录？不会删除战网服务端消息。',async()=>{await act('clear_history',{},false);await messages()}));
+load().catch(error);
+})();
+</script></body></html>
