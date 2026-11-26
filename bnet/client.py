@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 
 from .login import LoginAttempt
 from .rpc import Rpc, RpcError
-from .social import Presence, decode_chat, decode_friends
+from .social import Presence, decode_friends
 from .storage import Store
 from .wire import Message, blob, fixed32, text, uint, varint
 
@@ -17,12 +17,10 @@ AUTH = 0x0DECFC01
 SESSION = 0x7B37D770
 FRIENDS = 0x5869BE8C
 PRESENCE = 0x138D200C
-CHAT = 0xFEE1AA14
 AUTH_LISTENER = 1898188341
 SESSION_LISTENER = (-1129897675) & 0xFFFFFFFF
 FRIEND_LISTENERS = {(-608167287) & 0xFFFFFFFF, (-210949572) & 0xFFFFFFFF}
 PRESENCE_LISTENERS = {(-193816823) & 0xFFFFFFFF, (-306236853) & 0xFFFFFFFF}
-CHAT_LISTENERS = {1650548257, 711939572}
 
 
 def presence_query(peer: str) -> bytes:
@@ -33,7 +31,7 @@ def presence_query(peer: str) -> bytes:
 
 class BnetClient:
     def __init__(self, store: Store, *, event: Callable[[str, dict], Awaitable[None]] | None = None,
-                 refresh_interval: int = 120, rpc_factory=Rpc):
+                 refresh_interval: int = 60, rpc_factory=Rpc):
         self.store = store
         self.event = event
         self.refresh_interval = max(30, refresh_interval)
@@ -53,14 +51,18 @@ class BnetClient:
         self.session_event = asyncio.Event()
         self.ready_event = asyncio.Event()
         self.refresh_lock = asyncio.Lock()
-        self.send_lock = asyncio.Lock()
-        self.last_sent = 0.0
         self._pending_ticket = ""
         self._needs_login = False
         self._auth_error = 0
         self._session_error = 0
         self._game_handle = None
         self._friend_dirty = asyncio.Event()
+        self._credential_invalid = self.store.setting("credential_rejected", False)
+        self._using_saved_ticket = False
+        self._restore_ticket = ""
+        self._ticket_verification_started = False
+        self.restore_task = None
+        self._restore_failure = None
 
     @property
     def ready(self) -> bool:
@@ -71,11 +73,19 @@ class BnetClient:
                 "battle_tag": self.battle_tag, "last_error": self.last_error,
                 "friend_count": len(self.friends), "login_pending": self.attempt is not None,
                 "login_expires_at": self.attempt.expires_at if self.attempt else 0,
+                "login_request_id": self.attempt.request_id if self.attempt else "",
+                "credentials_invalid": self._credential_invalid,
                 "experimental": True}
 
     async def emit(self, kind: str, data: dict) -> None:
         if self.event:
             await self.event(kind, data)
+
+    async def _invalid_credentials(self) -> None:
+        if not self._credential_invalid:
+            self._credential_invalid = True
+            self.store.save_setting("credential_rejected", True)
+            await self.emit("credential_invalid", {})
 
     async def set_state(self, state: str) -> None:
         self.state = state
@@ -97,6 +107,8 @@ class BnetClient:
     async def logout(self) -> None:
         await self.stop()
         self.store.clear_ticket()
+        self.store.save_setting("credential_rejected", False)
+        self._credential_invalid = False
         self.owner, self.battle_tag = "", ""
         self.friends.clear()
         await self.set_state("已退出")
@@ -105,6 +117,17 @@ class BnetClient:
         self.ready_event.clear()
         self.attempt = None
         self._pending_ticket = ""
+        self._restore_ticket = ""
+        if self.restore_task:
+            self.restore_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.restore_task
+            self.restore_task = None
+        await self._close_rpc()
+        for friend in self.friends.values():
+            friend["cached"] = True
+
+    async def _close_rpc(self) -> None:
         if self.dispatcher:
             self.dispatcher.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -113,8 +136,15 @@ class BnetClient:
         if self.rpc:
             await self.rpc.close()
             self.rpc = None
-        for friend in self.friends.values():
-            friend["cached"] = True
+
+    async def _open_rpc(self) -> None:
+        self.rpc = self.rpc_factory()
+        await self.rpc.connect()
+        self.dispatcher = asyncio.create_task(self._dispatch(), name="bnet-notifications")
+        listeners = [(1, AUTH_LISTENER), (2, (-1143335137) & 0xFFFFFFFF),
+                     (4, (-193816823) & 0xFFFFFFFF), (5, (-608167287) & 0xFFFFFFFF)]
+        binds = b"".join(blob(3, fixed32(1, value) + uint(2, number)) for number, value in listeners)
+        await self.rpc.call(None, 1, blob(2, binds) + uint(3, 1))
 
     async def _run(self) -> None:
         delay = 1
@@ -153,6 +183,10 @@ class BnetClient:
         self.session_event.clear()
         self.ready_event.clear()
         self.last_error = ""
+        self._using_saved_ticket = False
+        self._restore_ticket = ""
+        self._ticket_verification_started = False
+        self._restore_failure = None
         self._pending_ticket = ""
         self.presence = Presence()
         self._game_handle = None
@@ -160,39 +194,52 @@ class BnetClient:
         self._session_error = 0
         self._friend_dirty.clear()
         await self.set_state("正在连接")
-        self.rpc = self.rpc_factory()
-        await self.rpc.connect()
-        self.dispatcher = asyncio.create_task(self._dispatch(), name="bnet-notifications")
-        listeners = [(1, AUTH_LISTENER), (2, (-1143335137) & 0xFFFFFFFF), (3, 1650548257),
-                     (4, (-193816823) & 0xFFFFFFFF), (5, (-608167287) & 0xFFFFFFFF)]
-        binds = b"".join(blob(3, fixed32(1, value) + uint(2, number)) for number, value in listeners)
-        await self.rpc.call(None, 1, blob(2, binds) + uint(3, 1))
+        await self._open_rpc()
         try:
-            ticket = self.store.ticket()
+            ticket = "" if self._credential_invalid else self.store.ticket()
         except Exception:
             self.last_error = "已保存的凭据无法解密，请重新登录"
             ticket = ""
+            await self._invalid_credentials()
         profile = text(1, "App") + text(2, "Mac") + text(3, "zhCN") + text(5, "17986")
         profile += uint(6, 1) + uint(10, 1) + uint(11, 1) + text(14, "Battle.net/2.53.8.17986")
         if ticket:
-            profile += text(12, ticket)
+            self._using_saved_ticket = True
+            self._restore_ticket = ticket
         await self.set_state("正在认证")
         try:
-            await self.rpc.call(AUTH, 1, profile)
+            await self.rpc.call(AUTH, 1, profile + (text(12, ticket) if ticket else b""))
         except RpcError:
             if not ticket:
                 raise
-            self.store.clear_ticket()
-            self._needs_login = True
-            raise
+            # Athena falls back from cached-web-credentials Logon to a normal
+            # Logon followed by VerifyWebCredentials (AUTH 7), using the same ST.
+            # Failure of the first form does not establish ticket expiry.
+            self._ticket_verification_started = True
+            if self.restore_task:
+                self.restore_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self.restore_task
+                self.restore_task = None
+            await self._close_rpc()
+            self.login_event.clear()
+            self._auth_error = 0
+            self._restore_failure = None
+            await self.set_state("正在使用保存的登录凭证恢复认证")
+            await self._open_rpc()
+            await self.rpc.call(AUTH, 1, profile)
+            await self._verify_saved_ticket()
         try:
             await asyncio.wait_for(self.login_event.wait(), 300)
         except asyncio.TimeoutError:
-            self._needs_login = True
+            self._needs_login = not bool(ticket)
             raise
+        if self._restore_failure:
+            raise self._restore_failure
         if self._auth_error:
             self._needs_login = True
-            self.store.clear_ticket()
+            if ticket and self._auth_error != 0xFFFFFFFF:
+                await self._invalid_credentials()
             raise RpcError(self._auth_error)
         if self.rpc.closed.is_set():
             raise ConnectionError("认证期间连接已断开")
@@ -209,16 +256,13 @@ class BnetClient:
         self.started = time.time()
         self.attempt = None
         self.friends = {x["id"]: {**x, "cached": True} for x in self.store.friends(self.owner)}
-        # Gateway only becomes available after subscriptions, avoiding historical auto-replies.
-        try:
-            summary = await self.rpc.call(CHAT, 1)
-            self._conversation_peers = [str(item.integer(1)) for item in Message(summary.body).messages(1)]
-        except RpcError:
-            self._conversation_peers = []
         with contextlib.suppress(RpcError):
             await self.rpc.call(FRIENDS, 1)
         await self.refresh()
         self.ready_event.set()
+        self._credential_invalid = False
+        self.store.save_setting("credential_rejected", False)
+        self._restore_ticket = ""
         await self.set_state("已连接")
 
     async def _dispatch(self) -> None:
@@ -236,6 +280,11 @@ class BnetClient:
     async def _notification(self, frame) -> None:
         data = Message(frame.body)
         if data.bytes(2) == b"web_auth_url" and data.string(3):
+            if self._restore_ticket:
+                if not self._ticket_verification_started:
+                    self._ticket_verification_started = True
+                    self.restore_task = asyncio.create_task(self._verify_saved_ticket(), name="bnet-restore-ticket")
+                return
             self.attempt = LoginAttempt(data.string(3))
             await self.set_state("等待官方网页登录")
             return
@@ -253,7 +302,11 @@ class BnetClient:
                     self._auth_error = 0xFFFFFFFF
                 if not self._auth_error and self._game_handle and self._pending_ticket:
                     self.store.save_ticket(self._pending_ticket)
+                    self.store.save_setting("credential_rejected", False)
+                    self._credential_invalid = False
                     self._pending_ticket = ""
+                if not self._auth_error and self._game_handle:
+                    self.store.save_setting("account", {"id": self.owner, "battle_tag": self.battle_tag})
             self.login_event.set()
         elif service == SESSION_LISTENER and frame.method == 1:
             self._session_error = data.integer(1)
@@ -263,15 +316,21 @@ class BnetClient:
             for peer in changed:
                 if peer in self.friends:
                     self.friends[peer].update(self.presence.summary(peer))
-        elif service in CHAT_LISTENERS and frame.method in (1, 2):
-            item = decode_chat(data.child(2), self.owner, nickname=data.string(3))
-            if item and self.store.add_message(self.owner, item):
-                if (self.ready and item["direction"] == "in" and not item["historical"]
-                        and self.started <= item["time"] <= time.time() + 5):
-                    await self.emit("message", item)
+            await self.emit("presence", {"friends": [dict(self.friends[peer]) for peer in changed if peer in self.friends]})
         elif service in FRIEND_LISTENERS:
             # Do not await an RPC from a notification callback; enqueue a refresh separately.
             self._friend_dirty.set()
+
+    async def _verify_saved_ticket(self) -> None:
+        try:
+            await self.set_state("正在使用保存的登录凭证恢复认证")
+            await self.rpc.call(AUTH, 7, text(1, self._restore_ticket))
+        except RpcError as exc:
+            self._auth_error = exc.status
+            self.login_event.set()
+        except (ConnectionError, asyncio.TimeoutError) as exc:
+            self._restore_failure = exc
+            self.login_event.set()
 
     def login_request(self) -> dict:
         if not self.attempt:
@@ -307,7 +366,7 @@ class BnetClient:
             fresh = decode_friends(response.body)
             for peer, item in fresh.items():
                 if peer in self.friends:
-                    for key in ("status", "game", "details", "updated_at", "cached"):
+                    for key in ("status", "game", "games", "game_known", "details", "updated_at", "cached"):
                         item[key] = self.friends[peer].get(key, item.get(key))
             self.friends = fresh
             peers = list(fresh)
@@ -336,6 +395,7 @@ class BnetClient:
                 self.friends[peer].update(self.presence.summary(peer))
             self.store.save_friends(owner, list(self.friends.values()))
             self._last_refresh = time.monotonic()
+            await self.emit("presence", {"friends": [dict(item) for item in self.friends.values()]})
 
     async def query_presence(self, peer: str) -> dict:
         self.require_friend(peer)
@@ -345,6 +405,7 @@ class BnetClient:
             raise ConnectionError("查询期间战网会话已改变")
         self.presence.apply(result.body)
         self.friends[peer].update(self.presence.summary(peer))
+        await self.emit("presence", {"friends": [dict(self.friends[peer])]})
         return self.friends[peer]
 
     def require_friend(self, peer: str) -> None:
@@ -352,40 +413,3 @@ class BnetClient:
             raise ConnectionError("战网尚未就绪")
         if peer not in self.friends:
             raise ValueError("目标必须是当前账号好友列表中的账号 ID")
-
-    async def send_text(self, peer: str, content: str) -> dict:
-        self.require_friend(peer)
-        owner, epoch, rpc = self.owner, self.started, self.rpc
-        content = content.strip()
-        if not content or len(content.encode()) > 1024:
-            raise ValueError("消息不能为空，UTF-8 长度不能超过 1024 字节")
-        async with self.send_lock:
-            await asyncio.sleep(max(0, 2 - (time.monotonic() - self.last_sent)))
-            self.require_friend(peer)
-            if (self.owner, self.started, self.rpc) != (owner, epoch, rpc):
-                raise ConnectionError("等待发送期间战网会话已改变，请先核对账号")
-            self.last_sent = time.monotonic()
-            # Deliberately never retry a send: timeout could mean delivery succeeded.
-            response = await rpc.call(CHAT, 4, uint(1, int(peer)) + blob(2, text(1, content)))
-        identifier = Message(response.body).child(1).bytes(1)
-        if identifier:
-            self.store.add_message(owner, {"id": identifier.hex(), "peer": peer, "direction": "out",
-                                               "text": content, "time": time.time(), "historical": False})
-        return {"success": True, "message_id": identifier.hex(), "content": "战网服务端已受理"}
-
-    async def history(self, peer: str, cursor: str = "") -> dict:
-        self.require_friend(peer)
-        rpc, owner = self.rpc, self.owner
-        body = uint(1, int(peer)) + blob(2, uint(3, 20) + uint(4, 0))
-        if cursor:
-            body += uint(4, int(cursor))
-        result = Message((await rpc.call(CHAT, 3, body)).body)
-        if self.rpc is not rpc or self.owner != owner:
-            raise ConnectionError("查询历史期间战网会话已改变")
-        messages = []
-        for item in result.messages(1):
-            decoded = decode_chat(item, owner, historical=True)
-            if decoded and decoded["peer"] == peer:
-                self.store.add_message(owner, decoded)
-                messages.append(decoded)
-        return {"messages": messages, "cursor": str(result.integer(2)) if result.integer(2) else ""}

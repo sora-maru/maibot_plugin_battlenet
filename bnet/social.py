@@ -26,7 +26,7 @@ def decode_friends(data: bytes) -> dict[str, dict]:
                 favorite = value.integer(6, value.integer(2)) == 1
         result[identifier] = {"id": identifier, "battle_tag": item.string(3, "未知好友"),
                               "note": note, "favorite": favorite, "status": "未知", "game": "",
-                              "details": "", "updated_at": 0, "cached": False}
+                              "details": "", "games": [], "game_known": False, "updated_at": 0, "cached": False}
     return result
 
 
@@ -98,28 +98,9 @@ class Presence:
                 detail = get(fields, 2, 22)
                 if isinstance(detail, str) and detail:
                     details.append(detail)
-        return {"status": status, "game": " / ".join(games), "details": " / ".join(details),
+        # Empty game text in a partial snapshot does not prove a game logout.
+        game_known = status_code == 0 or (active_handles is not None and all(
+            handle[1] == 4288624 or get(ledger.get(handle, {}), 2, 1) is not None for handle in active_handles))
+        return {"status": status, "game": " / ".join(games), "games": sorted(set(games)), "game_known": game_known,
+                "details": " / ".join(details),
                 "updated_at": self.updated.get(owner, 0), "cached": owner not in self.updated}
-
-
-def message_time(identifier: bytes, fallback: float | None = None) -> float:
-    try:
-        raw = Message(identifier).integer(1)
-        seconds = raw / 1_000_000
-        if 946684800 <= seconds <= time.time() + 86400:
-            return seconds
-    except ValueError:
-        pass
-    return fallback if fallback is not None else 0
-
-
-def decode_chat(item: Message, owner: str, *, historical: bool = False, nickname: str = "") -> dict | None:
-    sender, receiver = str(item.integer(2)), str(item.integer(3))
-    if owner not in (sender, receiver) or sender == "0" or receiver == "0":
-        return None
-    identifier = item.bytes(1)
-    if not identifier:
-        return None
-    return {"id": identifier.hex(), "peer": receiver if sender == owner else sender,
-            "direction": "out" if sender == owner else "in", "text": item.string(5),
-            "time": message_time(identifier), "historical": historical, "nickname": nickname}

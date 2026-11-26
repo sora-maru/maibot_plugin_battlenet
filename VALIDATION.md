@@ -1,31 +1,30 @@
-# 0.1.3 验证记录
+# 0.2.0 验证记录
 
-日期：2026-11-26。状态：本地实验版，可安装试用，真实账号业务尚未验证。
+日期：2026-11-26。本地实验版，未部署到用户 MaiBot，也未读取用户真实账号票据。
 
-0.1.3 修复聊天命令读取正则捕获参数的位置：MaiBot 通过 `matched_groups` 传入子命令，旧版读取独立的 `operation` 参数而总是返回状态。此次沿用登录协议、认证逻辑和管理页操作；0.1.2 的登录环境说明保留。
+## 已完成
 
-## 已实际完成
+- 使用此前从官方 latest API 核对并下载的 MaiBot **1.4.8**、SDK **2.23.0** 标签源码，检查源版本、manifest 精确上下界、ID `local.battlenet`、分类 `game`、图标及依赖。
+- 独立 Python 3.13 环境、真实 SDK / Pydantic / cryptography，**39 项 unittest 通过**。
+- 回归涵盖帧编码、半包粘包、非法输入、回调密文/state/域名/路径/过期/重复拒绝、本地 HTTP 回调、密码备份跨密钥导入、错误密码保留旧票据、用户及群黑名单、权限、四类通知、默认不选好友、账号隔离、重连基线、未确认游戏状态抑制、重复通知抑制、发送失败隔离和配置更新。
+- 本机 TCP 模拟战网服务使用生产 `Rpc` / `Frame` / `BnetClient`，只替换 TLS 建连目标。验证保存票据直接登录、服务器拒绝该形式后**另建连接**进行普通登录并 AUTH 7 验证、收到网页挑战后自动提交原票据。验证失败保留票据并要求重新登录，验证期间网络断开保留票据且不提醒失效。
+- 导入合成官方回调，收到模拟认证成功后写入加密票据和账号；关闭 Store 并重新打开，确认密钥、票据和账号保留，再用原票据恢复会话。这不是官方真实账号测试。
+- 实际 `on_load` / `on_unload` 与 SDK 配置回归，模拟上下文及网络启动。验证旧配置 `auto_connect=false` 但有票据时恢复、重载保留账号/好友/勾选/密钥、主动断开后下次加载保持断开。
+- 执行 Host 实际 manifest / WebUI 模型和文件加载器、Runner 注册方法、协议模型及条目，**14 个组件**注册通过：12 个私有 API、好友查询工具和命令，无 MESSAGE_GATEWAY。
+- 执行未修改的 Host matcher、命令闭包和 Runner 调用入口，验证 **12 种带 / 和不带 / 的命令**、公开查询、管理员控制及额外参数拒绝。上下文、RPC 和战网响应模拟。
+- 真实 SDK `ChatCapability` / `SendCapability` 验证 QQ 私聊、群聊参数及发送回执检查，Host 传输响应模拟。
+- 实际 Host PluginLoader 隔离导入：两种目录名、四次加载/卸载、重载清理、已有无关全局 `bnet` 模块不冲突。没有把插件目录加入 `sys.path`，未进行网络登录。
+- Edge / Playwright 使用真实 Host WebUI SDK、CSP 与 `allow-scripts allow-forms` sandbox，调用真实插件 API，父页面桥接和战网数据模拟。桌面/手机验证三步登录、文件导入、请求清理、搜索/HTML 转义、勾选保存/取消、备份导出/错误密码/成功导入、每分钟刷新回调。**21 次串行 bridge 调用**，无脚本异常，检查截图。
+- 在加入 `allow-downloads` 的 sandbox 重做操作，验证请求和备份实际下载、文件名与内容。可选宿主补丁通过 Host 1.4.8 `git apply --check`，未应用到用户宿主。
+- `ruff check --select F`、`git diff --check` 通过。包从干净 Git 提交构建，核对成员、逐文件字节、CRC，并生成 SHA-256。
 
-- GitHub 官方 latest API 查询：Mai-with-u/MaiBot `v1.4.8`，Mai-with-u/maibot-plugin-sdk `v2.23.0`；下载并使用相同标签的源码验证。
-- Python 3.13 独立虚拟环境，实际 SDK 2.23.0 源码、Pydantic 2.14.4、cryptography 50.0.2。
-- **26 项 unittest 全部通过**：固定字节帧、半包粘包、非法编码、回调密文/state/域名/过期/路径/重复拒绝、本地真实 HTTP 回调服务、加密票据、账号隔离、持久出站去重、Presence 删除版本、未知时间抑制、模拟流会话、断线认证失败、重连取消、历史分页、发送前会话重查、白名单和配置热更新；新增命令捕获参数优先级、默认状态及直接参数兼容回归。
-- 会话流测试使用本机 TCP 服务器和生产 Rpc/Frame 读写；只替换 TLS 建连目标。**并非战网真实账号集成测试**。
-- 执行 Host 1.4.8 未修改的 manifest/WebUI 模型、WebUI 文件加载器、Runner 的 `_build_plugin_registration_payload` 方法和协议模型；实际构造 COMMAND/TOOL/MESSAGE_GATEWAY 组件条目。仅从源码提取相关定义以避免启动完整 Host；配置/按钮引导助手由测试提供。
-- 0.1.3 新增 Host 1.4.8 命令分发回归：执行原样提取的 `ComponentRegistry.find_command_by_text`、`ComponentQueryService._build_command_executor` 和 `PluginRunner._invoke_plugin_callable`。六种命令（含无子命令）正确分流，六种未授权调用均被拒绝，连接/断开各仅执行一次，额外参数不匹配。Host 权限查询、消息序列化与 RPC 传输及战网客户端由测试模拟。修复前同一检查复现“连接”返回状态；修复后通过。
-- 0.1.1 增加实际 Host `PluginLoader` 的隔离子进程回归：插件目录不加入 `sys.path`，两种目录名共四次加载/卸载及缓存清理；已有无关顶层 `bnet` 模块也不影响插件。实际运行插件 `on_load` / `on_unload`，只模拟 Host 上下文，不进行网络登录。此前 0.1.0 的检查加入了插件根目录，漏掉了此加载路径问题。
-- manifest 分类设为 `game`，并加入插件内的 `icon/battlenet.svg` 本地图标；图标值、路径和 Host 本地资源规则已通过 1.4.8 manifest 模型校验。
-- 真实 SDK 生成并注册 **17 个组件**；管理页全部 API 绑定为私有，并验证参数签名与 Host 参数校验。
-- 0.1.2 浏览器 QA：Edge Chromium + Playwright，Host 1.4.8 的真实 SDK 注入代码、CSP 和 `allow-scripts allow-forms` iframe。父页面转发被模拟，调用真实插件管理 API；战网数据模拟。桌面 1440×1050、手机 390×844，搜索、转义、确认发送、白名单错误、登录请求显示与清理、历史分页共 **16 次串行 bridge 调用**通过，无脚本异常。检查桌面/手机截图。0.1.3 仅更新管理页版本显示，未重复浏览器 QA。
-- `ruff check --select F` 通过。
-- 先前版本的**无账号真实服务器探测通过**：`cn.actual.battlenet.com.cn:1119` TLS 连接、Connect/Logon 以及官方 `account.battlenet.com.cn` 网页登录挑战。探测未读取已有票据、未打开网页登录、未完成身份认证，也未查询好友或发送消息。此次命令修复未重复服务器探测。
+## 使用边界
 
-## 尚未验证
-
-- 官方页面真实交互、验证码、二次认证、ST 换取及持久登录恢复；浏览器的本地网络授权提示也取决于系统环境。
-- 真实账号创建在线会话、好友列表及游戏状态正确性、双向消息、战网历史分页。
-- 完整 MaiBot Host/Runner 生命周期和 Platform IO 到模型自动回复的端到端流程。
-- Linux ARM64/x86_64 的实机安装；未修改用户运行环境或部署配置。
-- 第三方服务长期兼容性、风控策略、票据寿命，以及多天运行稳定性。
+- 原版 MaiBot 1.4.8 不授予插件下载权限，直接点击可能被拦截。原版测试验证保存链接内容、备用入口和文件导入，未验证 OS 右键/手机长按保存。可靠的一键下载需应用所附宿主补丁并重建 Dashboard。
+- 未验证用户真实服务器的具体错误、官方网页登录/二次认证、真实票据寿命、真实好友和游戏状态变动、QQ 通知实际送达。
+- 未启动完整 MaiBot/Runner/QQ 适配器端到端联调；注册、分发和加载使用官方相关代码及模拟外围上下文。
+- 未进行 Linux ARM64/x86_64 实机安装、多天稳定性或多人并发测试。
+- 保存票据恢复算法已通过模拟服务回归，不能恢复旧版已删除的票据；需重新登录或导入已有备份。
 
 ## 重现
 
@@ -33,9 +32,8 @@
 python tools/check_compat.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0 --run-tests
 python tools/check_host_loader.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0
 python tools/check_webui.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0 --browser /path/to/chromium --screenshots /path/to/qa
-python tools/probe_connection.py
+python tools/check_webui.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0 --browser /path/to/chromium --screenshots /path/to/qa-downloads --allow-downloads
+python tools/package_plugin.py
 ```
 
-最后一个命令会发起一次不带凭据的真实战网连接，只输出布尔值和错误类型，不输出登录 URL、state 或票据。完整协议来源记录在 `PROTOCOL.md`。
-
-安装包使用干净 Git 提交的 blob 构建，打包脚本核对 ZIP 成员、逐文件字节和 CRC，并输出 SHA-256。安装包中不包含原 APK、反编译文件、缓存、凭据、浏览器或虚拟环境。Git 本地提交、远程推送、公开 Release 和市场上架是独立状态；本地项目没有配置远程仓库。
+本地提交、推送、Release 和市场上架是独立状态。项目没有配置远程仓库。包不含原 APK、反编译文件、真实票据或测试环境。

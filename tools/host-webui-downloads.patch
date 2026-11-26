@@ -1,0 +1,6 @@
+diff --git a/dashboard/src/components/plugin-custom-page.tsx b/dashboard/src/components/plugin-custom-page.tsx
+--- a/dashboard/src/components/plugin-custom-page.tsx
++++ b/dashboard/src/components/plugin-custom-page.tsx
+@@ -477,1 +477,1 @@
+-            sandbox="allow-scripts allow-forms"
++            sandbox={pluginId === "local.battlenet" ? "allow-scripts allow-forms allow-downloads" : "allow-scripts allow-forms"}

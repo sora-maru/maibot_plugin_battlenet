@@ -1,4 +1,4 @@
-"""Encrypted credentials and account-scoped bounded local cache."""
+"""Encrypted credentials, friend cache and account-specific notification choices."""
 
 from __future__ import annotations
 
@@ -44,14 +44,10 @@ class Store:
         self.db = sqlite3.connect(directory / "cache.sqlite3")
         self.db.execute("PRAGMA secure_delete=ON")
         self.db.executescript("""
-            CREATE TABLE IF NOT EXISTS messages (
-                owner TEXT NOT NULL, mid TEXT NOT NULL, peer TEXT NOT NULL,
-                ts REAL NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(owner,mid));
-            CREATE INDEX IF NOT EXISTS messages_peer ON messages(owner,peer,ts);
             CREATE TABLE IF NOT EXISTS friends (owner TEXT PRIMARY KEY, payload TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS outgoing (
-                owner TEXT NOT NULL, request_id TEXT NOT NULL, payload TEXT NOT NULL,
-                PRIMARY KEY(owner,request_id));
+            CREATE TABLE IF NOT EXISTS notify_friends (
+                owner TEXT NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(owner,peer));
+            CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, payload TEXT NOT NULL);
         """)
 
     def ticket(self) -> str:
@@ -69,25 +65,6 @@ class Store:
     def clear_ticket(self) -> None:
         (self.directory / "credential.bin").unlink(missing_ok=True)
 
-    def add_message(self, owner: str, item: dict) -> bool:
-        # No synthetic platform IDs: missing IDs cannot safely deduplicate a push.
-        if not item.get("id"):
-            return False
-        cursor = self.db.execute("INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?)",
-                                 (owner, item["id"], item["peer"], item["time"], json.dumps(item, ensure_ascii=False)))
-        self.db.execute("DELETE FROM messages WHERE owner=? AND mid NOT IN "
-                        "(SELECT mid FROM messages WHERE owner=? ORDER BY ts DESC LIMIT 10000)", (owner, owner))
-        self.db.commit()
-        return cursor.rowcount == 1
-
-    def messages(self, owner: str, peer: str = "", limit: int = 100) -> list[dict]:
-        args = [owner]
-        sql = "SELECT payload FROM messages WHERE owner=?"
-        if peer:
-            sql += " AND peer=?"
-            args.append(peer)
-        sql += " ORDER BY ts DESC LIMIT ?"
-        return [json.loads(row[0]) for row in self.db.execute(sql, (*args, min(max(limit, 1), 200)))]
 
     def save_friends(self, owner: str, friends: list[dict]) -> None:
         self.db.execute("INSERT OR REPLACE INTO friends VALUES (?,?)", (owner, json.dumps(friends, ensure_ascii=False)))
@@ -97,23 +74,24 @@ class Store:
         row = self.db.execute("SELECT payload FROM friends WHERE owner=?", (owner,)).fetchone()
         return json.loads(row[0]) if row else []
 
-    def clear_history(self, owner: str) -> None:
-        self.db.execute("DELETE FROM messages WHERE owner=?", (owner,))
+    def notify_friends(self, owner: str) -> list[str]:
+        return [row[0] for row in self.db.execute("SELECT peer FROM notify_friends WHERE owner=? ORDER BY peer", (owner,))]
+
+    def set_notify_friend(self, owner: str, peer: str, enabled: bool) -> None:
+        if enabled:
+            self.db.execute("INSERT OR IGNORE INTO notify_friends VALUES (?,?)", (owner, peer))
+        else:
+            self.db.execute("DELETE FROM notify_friends WHERE owner=? AND peer=?", (owner, peer))
         self.db.commit()
 
-    def reserve_send(self, owner: str, request_id: str) -> tuple[bool, dict]:
-        pending = {"success": False, "error": "投递状态待确认，不自动重发"}
-        cursor = self.db.execute("INSERT OR IGNORE INTO outgoing VALUES (?,?,?)",
-                                 (owner, request_id, json.dumps(pending, ensure_ascii=False)))
-        self.db.commit()
-        row = self.db.execute("SELECT payload FROM outgoing WHERE owner=? AND request_id=?",
-                              (owner, request_id)).fetchone()
-        return cursor.rowcount == 1, json.loads(row[0])
+    def setting(self, name: str, default=None):
+        row = self.db.execute("SELECT payload FROM settings WHERE name=?", (name,)).fetchone()
+        return json.loads(row[0]) if row else default
 
-    def finish_send(self, owner: str, request_id: str, result: dict) -> None:
-        self.db.execute("UPDATE outgoing SET payload=? WHERE owner=? AND request_id=?",
-                        (json.dumps(result, ensure_ascii=False), owner, request_id))
+    def save_setting(self, name: str, value) -> None:
+        self.db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (name, json.dumps(value, ensure_ascii=False)))
         self.db.commit()
+
 
     def close(self) -> None:
         self.db.close()

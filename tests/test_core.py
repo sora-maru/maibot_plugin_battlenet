@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from bnet.login import LoginAttempt, LoginError, ORIGIN
-from bnet.social import Presence, decode_chat
+from bnet.social import Presence
 from bnet.storage import Store
 from bnet.wire import Frame, Message, ProtocolError, blob, fixed32, read_varint, text, uint
 from login_helper import CallbackServer
@@ -124,27 +124,22 @@ class LoginTests(unittest.TestCase):
 
 
 class StoreTests(unittest.TestCase):
-    def test_credentials_isolation_retention_and_durable_send(self):
+    def test_credentials_and_account_specific_choices(self):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder))
             store.save_ticket("ST-test-only")
             self.assertNotIn(b"ST-test-only", (Path(folder) / "credential.bin").read_bytes())
             self.assertEqual(store.ticket(), "ST-test-only")
-            item = {"id": "1", "peer": "9", "time": 10, "text": "test"}
-            self.assertTrue(store.add_message("a", item))
-            self.assertFalse(store.add_message("a", item))
-            self.assertEqual(store.messages("b"), [])
             store.save_friends("a", [{"id": "9"}])
             self.assertEqual(store.friends("b"), [])
-            self.assertTrue(store.reserve_send("a", "host-1")[0])
+            self.assertEqual(store.notify_friends("a"), [])
+            store.set_notify_friend("a", "9", True)
             store.close()
             store = Store(Path(folder))
-            self.assertFalse(store.reserve_send("a", "host-1")[0])
-            store.finish_send("a", "host-1", {"success": True})
-            self.assertTrue(store.reserve_send("a", "host-1")[1]["success"])
-            store.clear_history("a")
-            self.assertEqual(store.messages("a"), [])
-            self.assertFalse(store.reserve_send("a", "host-1")[0])
+            self.assertEqual(store.notify_friends("a"), ["9"])
+            self.assertEqual(store.notify_friends("b"), [])
+            store.set_notify_friend("a", "9", False)
+            self.assertEqual(store.notify_friends("a"), [])
             store.clear_ticket()
             self.assertEqual(store.ticket(), "")
             store.close()
@@ -164,11 +159,6 @@ class SocialTests(unittest.TestCase):
         p.apply(update(1, 2))
         self.assertEqual(p.summary("9")["status"], "未知")
 
-    def test_chat_missing_timestamp_never_new(self):
-        item = Message(blob(1, b"\x08\x01") + uint(2, 9) + uint(3, 2) + text(5, "old"))
-        self.assertEqual(decode_chat(item, "2")["time"], 0)
-        self.assertIsNone(decode_chat(item, "3"))
-        self.assertTrue(decode_chat(item, "2", historical=True)["historical"])
 
 
 if __name__ == "__main__":

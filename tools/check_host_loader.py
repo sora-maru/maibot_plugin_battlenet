@@ -22,12 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 async def lifecycle(instance, directory):
-    async def update_state(*args, **kwargs):
-        return True
     instance.set_plugin_config({})
     instance._ctx = types.SimpleNamespace(
         paths=types.SimpleNamespace(data_dir=directory),
-        gateway=types.SimpleNamespace(update_state=update_state),
         logger=logging.getLogger("bnet_loader_lifecycle"))
     await instance.on_load()
     assert instance.store is not None and instance.client is not None
@@ -53,7 +50,7 @@ def child(host, sdk):
     # its unchanged models separately. Keep loader and contract methods intact.
     loader = module.PluginLoader.__new__(module.PluginLoader)
     loader._compat_hook_installed = True
-    manifest = types.SimpleNamespace(version="0.1.3", plugin_type="game", capabilities=["send.text"],
+    manifest = types.SimpleNamespace(version="0.2.0", plugin_type="game", capabilities=["send.text", "chat.open_session"],
                                      plugin_dependency_ids=[])
     with tempfile.TemporaryDirectory() as folder:
         temporary = Path(folder)

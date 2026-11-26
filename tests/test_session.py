@@ -1,21 +1,21 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import logging
+import json
 import tempfile
 import time
-import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from bnet.client import (AUTH, AUTH_LISTENER, CHAT, CHAT_LISTENERS, FRIENDS,
+from bnet.client import (AUTH, AUTH_LISTENER, FRIENDS,
                          PRESENCE, SESSION, SESSION_LISTENER, BnetClient)
 from bnet.rpc import Rpc
+from bnet.rpc import RpcError
+from bnet.login import ORIGIN
 from bnet.storage import Store
 from bnet.wire import Frame, Message, blob, text, uint
-import plugin
+from test_core import callback
 
 
 class SessionTests(unittest.IsolatedAsyncioTestCase):
@@ -30,9 +30,35 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.folder.cleanup()
 
     async def test_rpc_session_over_local_stream(self):
+        await self.session_over_local_stream("direct")
+
+    async def test_saved_ticket_logon_falls_back_on_new_connection(self):
+        await self.session_over_local_stream("fallback")
+
+    async def test_saved_ticket_challenge_submits_verification(self):
+        await self.session_over_local_stream("challenge")
+
+    async def test_rejected_verification_retains_ticket_and_requests_new_login(self):
+        await self.session_over_local_stream("rejected")
+
+    async def test_network_failure_during_verification_retains_ticket_without_alert(self):
+        await self.session_over_local_stream("network")
+
+    async def test_helper_login_saves_ticket_then_restores_after_store_reopen(self):
+        await self.session_over_local_stream("helper-reload")
+
+    async def session_over_local_stream(self, mode):
         errors = []
         requests = []
+        connections = []
+        events = []
+        if mode == "helper-reload":
+            self.store.clear_ticket()
+        async def event(kind, data):
+            events.append(kind)
         async def server(reader, writer):
+            connections.append(writer)
+            number = len(connections)
             try:
                 while True:
                     frame = await Frame.read(reader)
@@ -40,17 +66,41 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                         continue
                     requests.append(frame)
                     body = b""
+                    status = 0
                     if frame.service_hash is None:
                         listeners = Message(frame.body).child(2).messages(3)
                         self.assertEqual([(n.integer(1), n.integer(2)) for n in listeners], [
-                            (1898188341, 1), ((-1143335137) & 0xffffffff, 2), (1650548257, 3),
+                            (1898188341, 1), ((-1143335137) & 0xffffffff, 2),
                             ((-193816823) & 0xffffffff, 4), ((-608167287) & 0xffffffff, 5)])
                     elif frame.service_hash == AUTH:
-                        self.assertEqual(Message(frame.body).string(12), "test-saved-ticket")
-                        auth = uint(1, 0) + blob(2, uint(2, 2)) + text(7, "Test#1234")
-                        high = (2 << 56) | (5 << 32) | 4288624
-                        auth += blob(3, uint(1, high) + uint(2, 10))
-                        writer.write(Frame(0, 5, 100, auth, service_hash=AUTH_LISTENER).encode())
+                        fields = Message(frame.body)
+                        if frame.method == 1 and mode == "fallback" and number == 1:
+                            self.assertEqual(fields.string(12), "test-saved-ticket")
+                            status = 3  # Cached-ticket Logon is unsupported.
+                        elif frame.method == 1 and mode != "direct":
+                            expected = "test-saved-ticket" if mode in ("challenge", "rejected", "network") else ""
+                            if mode == "rejected" and number > 1:
+                                expected = ""
+                            if mode == "helper-reload" and number > 1:
+                                expected = "ST-test-only"
+                            self.assertEqual(fields.string(12), expected)
+                            challenge = text(2, "web_auth_url") + text(3, ORIGIN +
+                                "/login/flow/app?ref=https%3A%2F%2Foauth.g.mkey.163.com%2Ftest")
+                            writer.write(Frame(0, 1, 99, challenge, service_hash=AUTH_LISTENER).encode())
+                        elif frame.method == 7 and mode == "rejected":
+                            status = 6
+                        elif frame.method == 7 and mode == "network":
+                            writer.close()
+                            return
+                        else:
+                            if frame.method == 7:
+                                self.assertEqual(fields.string(1), "ST-test-only" if mode == "helper-reload" else "test-saved-ticket")
+                            else:
+                                self.assertEqual(fields.string(12), "test-saved-ticket")
+                            auth = uint(1, 0) + blob(2, uint(2, 2)) + text(7, "Test#1234")
+                            high = (2 << 56) | (5 << 32) | 4288624
+                            auth += blob(3, uint(1, high) + uint(2, 10))
+                            writer.write(Frame(0, 5, 100, auth, service_hash=AUTH_LISTENER).encode())
                     elif frame.service_hash == SESSION:
                         handle = Message(frame.body).child(1)
                         self.assertEqual([handle.integer(i) for i in (1, 2, 3)], [10, 4288624, 5])
@@ -61,7 +111,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(Message(frame.body).integer(2), 0)
                         key = uint(1, 16974) + uint(2, 1) + uint(3, 22)
                         body = blob(1, uint(1, 9) + blob(3, blob(1, key) + blob(2, uint(2, 1))))
-                    writer.write(Frame(254, 0, frame.token, body).encode())
+                    writer.write(Frame(254, 0, frame.token, body, status=status).encode())
                     await writer.drain()
             except (asyncio.IncompleteReadError, ConnectionResetError):
                 pass
@@ -77,13 +127,62 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         real_open = asyncio.open_connection
         async def local_open(*args, **kwargs):
             return await real_open("127.0.0.1", port)
-        client = BnetClient(self.store)
+        client = BnetClient(self.store, event=event)
         try:
             with patch("bnet.rpc.asyncio.open_connection", local_open):
-                await client._connect()
+                if mode in ("rejected", "network"):
+                    with self.assertRaises(RpcError if mode == "rejected" else ConnectionError):
+                        await asyncio.wait_for(client._connect(), 3)
+                    self.assertFalse(client.ready)
+                    self.assertEqual(self.store.ticket(), "test-saved-ticket")
+                    self.assertEqual(events.count("credential_invalid"), int(mode == "rejected"))
+                    self.assertEqual(client._needs_login, mode == "rejected")
+                    if mode == "rejected":
+                        await client.stop()
+                        client = BnetClient(self.store, event=event)
+                        self.assertTrue(client._credential_invalid)
+                        task = asyncio.create_task(client._connect())
+                        try:
+                            async with asyncio.timeout(3):
+                                while not client.attempt:
+                                    await asyncio.sleep(0.01)
+                            self.assertTrue(client.login_request()["request_id"])
+                            self.assertEqual(self.store.ticket(), "test-saved-ticket")
+                        finally:
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+                    self.assertFalse(errors, errors)
+                    return
+                if mode == "helper-reload":
+                    task = asyncio.create_task(client._connect())
+                    try:
+                        async with asyncio.timeout(3):
+                            while not client.attempt:
+                                await asyncio.sleep(0.01)
+                        await client.import_login(json.dumps(client.attempt.result(callback(client.attempt))))
+                        await asyncio.wait_for(task, 3)
+                    finally:
+                        if not task.done():
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+                    self.assertEqual(self.store.ticket(), "ST-test-only")
+                    self.assertEqual(self.store.setting("account"), {"id": "2", "battle_tag": "Test#1234"})
+                    key = (self.store.directory / "credential.key").read_bytes()
+                    await client.stop()
+                    self.store.close()
+                    self.store = Store(Path(self.folder.name))
+                    self.assertEqual((self.store.directory / "credential.key").read_bytes(), key)
+                    self.assertEqual(self.store.ticket(), "ST-test-only")
+                    client = BnetClient(self.store, event=event)
+                await asyncio.wait_for(client._connect(), 3)
                 self.assertTrue(client.ready)
                 self.assertEqual(client.owner, "2")
                 self.assertEqual(client.friends["9"]["status"], "在线")
+                self.assertEqual(events.count("credential_invalid"), 0)
+                if mode == "fallback":
+                    self.assertEqual(len(connections), 2)
+                    self.assertEqual([(f.method, Message(f.body).string(12)) for f in requests
+                        if f.service_hash == AUTH and f.method == 1], [(1, "test-saved-ticket"), (1, "")])
         finally:
             await client.stop()
             listener.close()
@@ -113,25 +212,6 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.stop()
 
-    async def test_history_unknown_and_duplicate_never_autoreply(self):
-        async def event(kind, item):
-            self.events.append((kind, item))
-        client = BnetClient(self.store, event=event)
-        client.owner = "2"
-        client.started = time.time() - 1
-        client.rpc = types.SimpleNamespace(closed=asyncio.Event())
-        client.ready_event.set()
-        async def notification(timestamp, content):
-            mid = uint(1, int(timestamp * 1_000_000))
-            item = blob(1, mid) + uint(2, 9) + uint(3, 2) + text(5, content)
-            await client._notification(Frame(0, 1, 1, blob(2, item), service_hash=next(iter(CHAT_LISTENERS))))
-        await notification(1, "unknown")
-        await notification(time.time() - 100, "history")
-        now = time.time()
-        await notification(now, "new")
-        await notification(now, "new")
-        self.assertEqual([item["text"] for kind, item in self.events], ["new"])
-        self.assertEqual(len(self.store.messages("2")), 3)
 
     async def test_reconnect_and_cancel_cleanly(self):
         client = BnetClient(self.store)
@@ -158,131 +238,6 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.ready)
         self.assertIsNone(client.runner)
 
-    async def test_send_rechecks_session_after_rate_wait(self):
-        calls = []
-        async def call(*args, **kwargs):
-            calls.append(args)
-            return Frame(254)
-        client = BnetClient(self.store)
-        client.owner = "2"
-        client.started = 1
-        client.rpc = types.SimpleNamespace(closed=asyncio.Event(), call=call)
-        client.friends = {"9": {"id": "9"}}
-        client.ready_event.set()
-        client.last_sent = time.monotonic() - 1.97
-        task = asyncio.create_task(client.send_text("9", "test"))
-        await asyncio.sleep(0)
-        client.owner = "different-account"
-        with self.assertRaises(ConnectionError):
-            await task
-        self.assertEqual(calls, [])
-
-    async def test_history_pagination_never_emits(self):
-        calls = []
-        async def event(*args):
-            self.events.append(args)
-        async def call(service, method, body, **kwargs):
-            calls.append(Message(body))
-            item = blob(1, uint(1, int(time.time() * 1_000_000))) + uint(2, 9) + uint(3, 2) + text(5, "history")
-            return Frame(254, body=blob(1, item) + uint(2, 99))
-        client = BnetClient(self.store, event=event)
-        client.owner = "2"
-        client.rpc = types.SimpleNamespace(closed=asyncio.Event(), call=call)
-        client.friends = {"9": {"id": "9"}}
-        client.ready_event.set()
-        result = await client.history("9", "100")
-        self.assertEqual(calls[0].integer(4), 100)
-        self.assertEqual(result["cursor"], "99")
-        self.assertTrue(result["messages"][0]["historical"])
-        self.assertEqual(self.events, [])
-
-
-class PluginTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self.folder = tempfile.TemporaryDirectory()
-        self.instance = plugin.create_plugin()
-        config = self.instance.get_default_config()
-        config["gateway"].update(enabled=True, peer_ids=["9"])
-        self.instance.set_plugin_config(config)
-        self.instance.store = Store(Path(self.folder.name))
-        self.sent = []
-        async def send(peer, content):
-            self.sent.append((peer, content))
-            await asyncio.sleep(0)
-            return {"success": True, "message_id": "external1"}
-        self.instance.client = types.SimpleNamespace(ready=True, owner="2", started=1,
-            friends={"9": {"battle_tag": "Friend#9"}}, send_text=send)
-
-    async def asyncTearDown(self):
-        self.instance.store.close()
-        self.folder.cleanup()
-
-    def outgoing(self, mid="1", **kwargs):
-        return {"platform": "battlenet", "account_id": "2", "message_id": mid,
-                "message_info": {"additional_config": {"platform_io_target_user_id": "9"}},
-                "raw_message": [{"type": "text", "data": "hello"}], **kwargs}
-
-    async def test_concurrent_and_durable_outgoing_dedupe(self):
-        a, b = await asyncio.gather(*(self.instance.gateway_send(self.outgoing()) for _ in range(2)))
-        self.assertTrue(a["success"])
-        self.assertEqual(len(self.sent), 1)
-        self.instance.store.close()
-        self.instance.store = Store(Path(self.folder.name))
-        self.assertTrue((await self.instance.gateway_send(self.outgoing()))["success"])
-        self.assertEqual(len(self.sent), 1)
-
-    async def test_uncertain_send_not_retried(self):
-        async def timeout(*args):
-            self.sent.append(args)
-            raise asyncio.TimeoutError()
-        self.instance.client.send_text = timeout
-        self.assertFalse((await self.instance.gateway_send(self.outgoing()))["success"])
-        self.assertFalse((await self.instance.gateway_send(self.outgoing()))["success"])
-        self.assertEqual(len(self.sent), 1)
-
-    async def test_wrong_account_nontext_and_whitelist(self):
-        for msg in (self.outgoing(account_id="3"), self.outgoing(raw_message=[{"type": "image", "data": "x"}]),
-                    self.outgoing(message_info={"additional_config": {"target_user_id": "10"}})):
-            self.assertFalse((await self.instance.gateway_send(msg))["success"])
-        self.assertEqual(self.sent, [])
-        with self.assertRaises(ValueError):
-            await self.instance.tool_friends(stream_id="unknown")
-        with self.assertRaises(ValueError):
-            await self.instance.web_send("9", "hello")
-
-    async def test_inbound_canonical_text_segment(self):
-        received = []
-        async def route(*args, **kwargs):
-            received.append(args[1])
-            return True
-        self.instance._ctx = types.SimpleNamespace(gateway=types.SimpleNamespace(route_message=route),
-                                                   logger=logging.getLogger("test"))
-        worker = asyncio.create_task(self.instance._inbound_worker())
-        await self.instance.inbound_queue.put(("2", 1, {"id": "new1", "peer": "9", "time": time.time(), "text": "hi"}))
-        await self.instance.inbound_queue.join()
-        worker.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await worker
-        self.assertEqual(received[0]["raw_message"], [{"type": "text", "data": "hi"}])
-
-    async def test_config_enables_autoconnect_and_disable_stops(self):
-        calls = []
-        async def start():
-            calls.append("start")
-        async def stop():
-            calls.append("stop")
-        async def state(*args, **kwargs):
-            return True
-        self.instance.client.start = start
-        self.instance.client.stop = stop
-        self.instance._ctx = types.SimpleNamespace(gateway=types.SimpleNamespace(update_state=state))
-        config = self.instance.get_default_config()
-        config["connection"]["auto_connect"] = True
-        await self.instance.on_config_update("self", config, "1")
-        config["plugin"]["enabled"] = False
-        await self.instance.on_config_update("self", config, "2")
-        self.assertEqual(calls, ["start", "stop"])
-
 
 class RpcTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_is_single_write(self):
@@ -292,6 +247,6 @@ class RpcTests(unittest.IsolatedAsyncioTestCase):
             writes.append(frame)
         rpc.write = write
         with self.assertRaises(asyncio.TimeoutError):
-            await rpc.call(CHAT, 4, b"test", timeout=0.01)
+            await rpc.call(FRIENDS, 5, b"test", timeout=0.01)
         self.assertEqual(len(writes), 1)
         self.assertEqual(rpc.pending, {})

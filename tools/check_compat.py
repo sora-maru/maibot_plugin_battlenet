@@ -7,6 +7,7 @@ import asyncio
 import inspect
 import json
 import logging
+import tempfile
 import sys
 import tomllib
 import types
@@ -76,7 +77,9 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
     config["access"]["admin_ids"] = ["qq:123"]
     instance.set_plugin_config(config)
     friend = {"id": "9", "battle_tag": "Friend#9", "status": "在线", "cached": False}
-    instance.client = types.SimpleNamespace(ready=True, friends={"9": friend},
+    folder = tempfile.TemporaryDirectory()
+    instance.store = plugin.Store(Path(folder.name))
+    instance.client = types.SimpleNamespace(ready=True, owner="2", friends={"9": friend},
         start=AsyncMock(), stop=AsyncMock(), status=Mock(return_value={
             "state": "已连接", "battle_tag": "玩家#1234", "friend_count": 1}))
     instance._ctx = types.SimpleNamespace(send=types.SimpleNamespace(text=AsyncMock()))
@@ -91,15 +94,16 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
     executor = builder(types.SimpleNamespace(invoke_plugin=rpc), "local.battlenet", command.name, command.metadata)
     cases = [("/战网", "战网：已连接；账号：玩家#1234；好友：1"),
              ("/战网 状态", "战网：已连接；账号：玩家#1234；好友：1"),
-             ("/战网 连接", "正在连接，请稍后刷新状态并导出登录请求"),
+             ("/战网 连接", "正在连接，请稍后刷新状态；需要网页登录时下载本次登录请求"),
              ("/战网 断开", "战网已断开。"),
-             ("/战网 好友", json.dumps({"friends": [friend], "connected": True}, ensure_ascii=False)),
+             ("/战网 好友", "战网好友（1 位）：\nFriend#9 · 在线"),
              ("/战网 会话", "当前会话 ID：session-test")]
+    cases += [(text.removeprefix("/"), expected) for text, expected in cases]
     for user_id in ("123", "unauthorized"):
         for text, expected in cases:
             entry, groups = matcher(registry, text)
             assert entry is command
-            if user_id != "123":
+            if user_id != "123" and text.removeprefix("/") in ("战网 连接", "战网 断开", "战网 会话"):
                 expected = "当前账号未配置为战网插件管理员。"
             message = types.SimpleNamespace(platform="qq", session_id="session-test", processed_plain_text=text,
                 message_info=types.SimpleNamespace(group_info=None, additional_config={},
@@ -107,12 +111,15 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
             result = await executor(message=message, matched_groups=groups)
             assert result == (True, expected, True), (text, user_id, result)
             instance.ctx.send.text.assert_awaited_with(expected, "session-test")
-    instance.client.start.assert_awaited_once_with()
-    instance.client.stop.assert_awaited_once_with()
-    assert instance.client.status.call_count == 2
+    assert instance.client.start.await_count == instance.client.stop.await_count == 2
+    assert instance.client.status.call_count == 8
     assert matcher(registry, "/战网 不存在") is None
     assert matcher(registry, "/战网 好友 多余参数") is None
-    print("PASS Host 1.4.8 command matcher → nested RPC args → Runner: 6 commands, 6 permission checks")
+    assert matcher(registry, "战网 好友 多余参数") is None
+    assert matcher(registry, "帮我看看战网 好友") is None
+    instance.store.close()
+    folder.cleanup()
+    print("PASS Host 1.4.8 command matcher → nested RPC args → Runner: 12 slash/unslashed commands, public queries, admin controls")
 
 
 def main():
@@ -134,7 +141,7 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.1.3"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.2.0"
     assert manifest.plugin_type == "game"
     assert manifest.display.icon.type == "local"
     assert (ROOT / manifest.display.icon.value).is_file()
@@ -147,11 +154,15 @@ def main():
     instance = plugin.create_plugin()
     assert type(instance).__module__ == "_maibot_plugin_local_battlenet"
     instance.set_plugin_config({})
-    assert not instance.config.gateway.enabled and not instance.config.access.tool_send_enabled
+    assert instance.config.access.query_blacklist == []
+    assert instance.config.notifications.bnet_targets == instance.config.notifications.game_targets == []
     components = {item["name"]: item for item in instance.get_components()}
-    examples = {"friends": {"query": "", "status": "all"}, "messages": {"peer": ""},
-                "login_import": {"payload": "{}"}, "presence": {"peer": "2"},
-                "history": {"peer": "2", "cursor": ""}, "send": {"peer": "2", "content": "test"}}
+    assert all(item["type"] != "MESSAGE_GATEWAY" for item in components.values())
+    assert "battlenet_send_text" not in components and "bnet_send" not in components
+    examples = {"friends": {"query": "", "status": "all"}, "login_import": {"payload": "{}"},
+                "presence": {"peer": "2"}, "notify_friend": {"peer": "2", "enabled": True},
+                "credentials_export": {"password": "test-password"},
+                "credentials_import": {"payload": "{}", "password": "test-password"}}
     for name, binding in {**page.queries, **page.actions}.items():
         info = components[binding.api]
         assert info["type"] == "API" and info["metadata"]["public"] is False
@@ -187,11 +198,9 @@ def main():
             plugin_id=manifest.id, plugin_version=manifest.version))
     meta = types.SimpleNamespace(instance=instance, config_error="", component_handlers={},
         llm_provider_handlers={}, plugin_id=manifest.id, manifest=manifest, plugin_dir=str(ROOT),
-        version=manifest.version, plugin_type=manifest.plugin_type, capabilities_required=["send.text"], dependencies=[])
+        version=manifest.version, plugin_type=manifest.plugin_type, capabilities_required=list(manifest.capabilities), dependencies=[])
     payload = asyncio.run(ns["_build_plugin_registration_payload"](harness, meta))
-    gateway = next(c for c in payload.components if c.component_type == "MESSAGE_GATEWAY")
-    assert gateway.metadata["route_type"] == "duplex"
-    assert gateway.metadata["platform"] == "battlenet"
+    assert all(c.component_type != "MESSAGE_GATEWAY" for c in payload.components)
     assert len(payload.components) == len(components)
     timeout = extracted(host / "src/plugin_runtime/host/component_timeout.py", "bnet_host_timeout")
     tooling = extracted(host / "src/core/tooling.py", "bnet_host_tooling", keep=lambda node:
@@ -222,6 +231,25 @@ def main():
     print("PASS unchanged Host Runner registration conversion, protocol payload and component entries")
     assert command is not None
     asyncio.run(check_command_dispatch(host, plugin, command, entries, timeout))
+    # Verify notification calls against real SDK proxies, including capability
+    # names and send receipts; the Host transport response is simulated.
+    from maibot_sdk.capabilities.chat import ChatCapability
+    from maibot_sdk.capabilities.send import SendCapability
+    calls = []
+    async def capability(name, **kwargs):
+        calls.append((name, kwargs))
+        if name == "chat.open_session":
+            return {"success": True, "stream": {"session_id": "notify-session"}}
+        assert name == "send.text" and kwargs["return_details"] is True
+        return {"sent": True, "message_id": "receipt"}
+    context = types.SimpleNamespace(call_capability=capability)
+    instance._ctx = types.SimpleNamespace(chat=ChatCapability(context), send=SendCapability(context))
+    asyncio.run(instance._send_notification("qq:123", "凭证失效提醒"))
+    asyncio.run(instance._send_notification("qqgroup:456", "好友状态提醒"))
+    assert calls[0] == ("chat.open_session", {"platform": "qq", "chat_type": "private", "user_id": "123",
+        "group_id": "", "account_id": "", "scope": ""})
+    assert calls[2][1]["group_id"] == "456" and calls[2][1]["chat_type"] == "group"
+    print("PASS SDK 2.23.0 private/group notification capability calls and send receipts")
     if args.run_tests:
         result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover(str(ROOT / "tests")))
         if not result.wasSuccessful():

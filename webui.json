@@ -9,26 +9,31 @@
       "friends": {"api": "bnet_friends", "parameters": {
         "query": {"type": "string", "max_length": 120},
         "status": {"type": "string", "max_length": 10}
-      }},
-      "messages": {"api": "bnet_messages", "parameters": {"peer": {"type": "string", "max_length": 20}}}
+      }}
     },
     "actions": {
       "connect": {"api": "bnet_connect"},
       "disconnect": {"api": "bnet_disconnect"},
       "logout": {"api": "bnet_logout"},
       "login_request": {"api": "bnet_login_request"},
-      "login_import": {"api": "bnet_login_import", "parameters": {"payload": {"type": "string", "required": true, "max_length": 48000}}},
+      "login_import": {"api": "bnet_login_import", "parameters": {
+        "payload": {"type": "string", "required": true, "max_length": 48000}
+      }},
+      "credentials_export": {"api": "bnet_credentials_export", "parameters": {
+        "password": {"type": "string", "required": true, "max_length": 128}
+      }},
+      "credentials_import": {"api": "bnet_credentials_import", "parameters": {
+        "payload": {"type": "string", "required": true, "max_length": 48000},
+        "password": {"type": "string", "required": true, "max_length": 128}
+      }},
+      "notify_friend": {"api": "bnet_notify_friend", "parameters": {
+        "peer": {"type": "string", "required": true, "max_length": 20},
+        "enabled": {"type": "boolean", "required": true}
+      }},
       "refresh": {"api": "bnet_refresh"},
-      "presence": {"api": "bnet_presence", "parameters": {"peer": {"type": "string", "required": true, "max_length": 20}}},
-      "history": {"api": "bnet_history", "parameters": {
-        "peer": {"type": "string", "required": true, "max_length": 20},
-        "cursor": {"type": "string", "max_length": 20}
-      }},
-      "send": {"api": "bnet_send", "parameters": {
-        "peer": {"type": "string", "required": true, "max_length": 20},
-        "content": {"type": "string", "required": true, "max_length": 1024}
-      }},
-      "clear_history": {"api": "bnet_clear_history"}
+      "presence": {"api": "bnet_presence", "parameters": {
+        "peer": {"type": "string", "required": true, "max_length": 20}
+      }}
     }
   }]
 }
