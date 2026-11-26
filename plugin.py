@@ -271,7 +271,9 @@ class BattleNetPlugin(MaiBotPlugin):
 
     @Command("battlenet_control", pattern=r"^/战网(?:\s+(?P<operation>状态|连接|断开|好友|会话))?\s*$")
     async def command_control(self, operation: str = "状态", stream_id: str = "", user_id: str = "",
-                              platform: str = "", **kwargs):
+                              platform: str = "", matched_groups: dict | None = None, **kwargs):
+        # Host sends named regex captures inside matched_groups, not as keyword arguments.
+        operation = (matched_groups or {}).get("operation") or operation or "状态"
         if f"{platform}:{user_id}" not in self.config.access.admin_ids:
             reply = "当前账号未配置为战网插件管理员。"
         elif operation == "连接":

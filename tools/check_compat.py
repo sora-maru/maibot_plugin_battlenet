@@ -6,6 +6,7 @@ import ast
 import asyncio
 import inspect
 import json
+import logging
 import sys
 import tomllib
 import types
@@ -13,6 +14,7 @@ import unittest
 import importlib.util
 from pathlib import Path
 from typing import Any, Dict, List
+from unittest.mock import AsyncMock, Mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,6 +42,79 @@ def extracted(path, name, *, keep=None, namespace=None):
     return module
 
 
+def extracted_method(path, class_name, method_name, namespace):
+    tree = ast.parse(path.read_text("utf-8"))
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name)
+    method = next(node for node in cls.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  and node.name == method_name)
+    module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
+                             method], type_ignores=[])
+    ns = dict(namespace)
+    exec(compile(ast.fix_missing_locations(module), str(path), "exec"), ns)
+    return ns[method_name]
+
+
+async def check_command_dispatch(host, plugin, command, entries, timeout):
+    """Execute the tagged Host matcher, RPC argument builder and Runner call unchanged."""
+    matcher = extracted_method(host / "src/plugin_runtime/host/component_registry.py",
+        "ComponentRegistry", "find_command_by_text",
+        {"ComponentTypes": entries.ComponentTypes, "CommandEntry": entries.CommandEntry})
+    invoke = extracted_method(host / "src/plugin_runtime/runner/runner_main.py",
+        "PluginRunner", "_invoke_plugin_callable", {"inspect": inspect})
+    # Host permission lookup, message serialization and the RPC transport are
+    # simulated. Matching, nested argument construction and callable dispatch are real.
+    builder = extracted_method(host / "src/plugin_runtime/component_query.py",
+        "ComponentQueryService", "_build_command_executor",
+        {"resolve_component_rpc_timeout_ms": timeout.resolve_component_rpc_timeout_ms,
+         "can_use_plugin": lambda *a, **kw: True, "is_local_operator": lambda *a: False,
+         "PluginMessageUtils": types.SimpleNamespace(_session_message_to_dict=lambda *a, **kw: {}),
+         "logger": logging.getLogger("command-contract")})
+    registry = types.SimpleNamespace(_by_type={entries.ComponentTypes.COMMAND: {command.name: command}},
+        check_component_enabled=lambda *a: True)
+    instance = plugin.create_plugin()
+    config = instance.get_default_config()
+    config["access"]["admin_ids"] = ["qq:123"]
+    instance.set_plugin_config(config)
+    friend = {"id": "9", "battle_tag": "Friend#9", "status": "在线", "cached": False}
+    instance.client = types.SimpleNamespace(ready=True, friends={"9": friend},
+        start=AsyncMock(), stop=AsyncMock(), status=Mock(return_value={
+            "state": "已连接", "battle_tag": "玩家#1234", "friend_count": 1}))
+    instance._ctx = types.SimpleNamespace(send=types.SimpleNamespace(text=AsyncMock()))
+
+    async def rpc(**kwargs):
+        assert kwargs["method"] == "plugin.invoke_command"
+        assert kwargs["plugin_id"] == "local.battlenet" and kwargs["component_name"] == command.name
+        assert "operation" not in kwargs["args"] and "matched_groups" in kwargs["args"]
+        result = await invoke(types.SimpleNamespace(), instance.command_control, **kwargs["args"])
+        return types.SimpleNamespace(payload={"success": result[0], "result": result})
+
+    executor = builder(types.SimpleNamespace(invoke_plugin=rpc), "local.battlenet", command.name, command.metadata)
+    cases = [("/战网", "战网：已连接；账号：玩家#1234；好友：1"),
+             ("/战网 状态", "战网：已连接；账号：玩家#1234；好友：1"),
+             ("/战网 连接", "正在连接，请稍后刷新状态并导出登录请求"),
+             ("/战网 断开", "战网已断开。"),
+             ("/战网 好友", json.dumps({"friends": [friend], "connected": True}, ensure_ascii=False)),
+             ("/战网 会话", "当前会话 ID：session-test")]
+    for user_id in ("123", "unauthorized"):
+        for text, expected in cases:
+            entry, groups = matcher(registry, text)
+            assert entry is command
+            if user_id != "123":
+                expected = "当前账号未配置为战网插件管理员。"
+            message = types.SimpleNamespace(platform="qq", session_id="session-test", processed_plain_text=text,
+                message_info=types.SimpleNamespace(group_info=None, additional_config={},
+                    user_info=types.SimpleNamespace(user_id=user_id)))
+            result = await executor(message=message, matched_groups=groups)
+            assert result == (True, expected, True), (text, user_id, result)
+            instance.ctx.send.text.assert_awaited_with(expected, "session-test")
+    instance.client.start.assert_awaited_once_with()
+    instance.client.stop.assert_awaited_once_with()
+    assert instance.client.status.call_count == 2
+    assert matcher(registry, "/战网 不存在") is None
+    assert matcher(registry, "/战网 好友 多余参数") is None
+    print("PASS Host 1.4.8 command matcher → nested RPC args → Runner: 6 commands, 6 permission checks")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host-root", type=Path, required=True)
@@ -59,7 +134,7 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.1.2"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.1.3"
     assert manifest.plugin_type == "game"
     assert manifest.display.icon.type == "local"
     assert (ROOT / manifest.display.icon.value).is_file()
@@ -131,6 +206,7 @@ def main():
         namespace={"normalize_component_timeout_ms": timeout.normalize_component_timeout_ms,
                    "normalize_tool_description": tooling.normalize_tool_description,
                    "ComponentChatScope": envelope.ComponentDeclaration.model_fields["chat_scope"].annotation})
+    command = None
     for component in payload.components:
         if component.component_type == "API":
             continue  # private APIs dispatch through Runner, not the business registry
@@ -139,9 +215,13 @@ def main():
         item = cls(component.name, component.component_type, component.plugin_id, component.metadata,
                    component.chat_scope, component.allowed_session)
         assert item.full_name.startswith(manifest.id + ".")
+        if component.component_type == "COMMAND":
+            command = item
     registry = (host / "src/plugin_runtime/capabilities/registry.py").read_text("utf-8")
     assert all(f'"{c}"' in registry for c in manifest.capabilities)
     print("PASS unchanged Host Runner registration conversion, protocol payload and component entries")
+    assert command is not None
+    asyncio.run(check_command_dispatch(host, plugin, command, entries, timeout))
     if args.run_tests:
         result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover(str(ROOT / "tests")))
         if not result.wasSuccessful():

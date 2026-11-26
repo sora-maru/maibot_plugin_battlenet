@@ -53,7 +53,7 @@ def child(host, sdk):
     # its unchanged models separately. Keep loader and contract methods intact.
     loader = module.PluginLoader.__new__(module.PluginLoader)
     loader._compat_hook_installed = True
-    manifest = types.SimpleNamespace(version="0.1.2", plugin_type="game", capabilities=["send.text"],
+    manifest = types.SimpleNamespace(version="0.1.3", plugin_type="game", capabilities=["send.text"],
                                      plugin_dependency_ids=[])
     with tempfile.TemporaryDirectory() as folder:
         temporary = Path(folder)

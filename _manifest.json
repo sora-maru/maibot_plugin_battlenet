@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "id": "local.battlenet",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "name": "国服战网（实验版）",
   "description": "国服战网好友、在线状态、文本私聊与可选麦麦自动回复。需要电脑辅助完成官方网页登录；协议兼容性待真实账号验证。",
   "author": {"name": "本地项目维护者", "url": "http://localhost/local.battlenet"},
