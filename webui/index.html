@@ -9,15 +9,24 @@
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1180px;margin:auto;padding:20px}h1{font-size:23px;margin:0}h2{font-size:17px;margin:0 0 12px}.muted{color:var(--muted)}header,.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:15px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;margin:14px 0}.note{padding:10px 12px;border-left:3px solid var(--accent);background:var(--panel);margin:12px 0}button,input,select,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:8px 10px}button{cursor:pointer}button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:wait}.primary{background:var(--accent);color:#fff}.danger{color:var(--danger)}input[type=search]{flex:1;min-width:160px}textarea{width:100%;resize:vertical;min-height:88px}label{display:grid;gap:6px;margin:10px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:650px}th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line)}td small{display:block;color:var(--muted)}.error{color:var(--danger);white-space:pre-wrap}.status{font-size:17px;font-weight:650}.messages{max-height:350px;overflow:auto}.message{padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere;white-space:pre-wrap}.message small{display:block;color:var(--muted)}details summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.confirm{padding:12px;border:1px solid var(--danger);border-radius:5px;margin:10px 0}[hidden]{display:none!important}@media(max-width:760px){main{padding:12px}.grid{grid-template-columns:1fr}.panel{padding:12px}header{align-items:flex-start}button{min-height:40px}}
 </style></head>
 <body><main>
-<header><div><h1>战网管理</h1><div class="muted">国服好友、在线状态与文本私聊 · 实验版 0.1.1</div></div><button id="reload">刷新页面数据</button></header>
+<header><div><h1>战网管理</h1><div class="muted">国服好友、在线状态与文本私聊 · 实验版 0.1.2</div></div><button id="reload">刷新页面数据</button></header>
 <div class="note">首次使用请先验证登录和好友查询。自动回复默认关闭，仅对配置白名单中的好友生效。</div>
 <div id="error" class="error" role="alert"></div><div id="notice" role="status"></div>
 <section class="panel"><div id="connection" class="status">正在读取连接状态…</div><p id="identity" class="muted"></p>
 <div class="bar"><button id="connect" class="primary">连接 / 发起登录</button><button id="disconnect">断开</button><button id="logout" class="danger">退出账号</button></div>
 <div id="confirmation" class="confirm" hidden><p id="confirm-text"></p><button id="confirm-yes" class="danger">确认操作</button> <button id="confirm-no">取消</button></div>
 </section>
-<details class="panel" id="login-panel"><summary>官方登录交接</summary>
-<p>连接后等待“官方网页登录”，生成并保存本次请求，在电脑运行辅助程序，再导入结果。请求约 4 分钟过期。</p>
+<details class="panel" id="login-panel" open><summary>官方登录交接（首次使用 / 票据失效时）</summary>
+<p>这是同一套账号认证流程，在 MaiBot 管理页和电脑本地之间交接。已显示“已连接”时无需重复下面的步骤。</p>
+<ol>
+<li><strong>MaiBot 管理页：</strong>点击“连接 / 发起登录”，刷新，等待显示“等待官方网页登录”；再点击下方“生成登录请求”。</li>
+<li><strong>电脑本地：</strong>复制完整请求 JSON，保存到辅助程序目录，文件名 <code>bnet-login-request.json</code>。不要保存成 <code>.json.txt</code>。</li>
+<li><strong>电脑本地 PowerShell：</strong>在包含 <code>login_helper.py</code> 的目录执行下面的命令，自己完成弹出的官方网页登录。</li>
+</ol>
+<pre>.\.venv\Scripts\python.exe login_helper.py bnet-login-request.json --output bnet-login-result.json</pre>
+<p class="muted">电脑第一次使用前需安装 Python 并执行 README 中的本地准备命令；MaiBot 环境无需运行此辅助命令。已有 Edge/Chrome 时无需另装 Chromium。</p>
+<ol start="4"><li><strong>MaiBot 管理页：</strong>电脑程序提示结果已写入后，选择生成的 <code>bnet-login-result.json</code>，点击“校验并导入登录结果”，刷新并确认“已连接”。</li></ol>
+<p>请求约 4 分钟过期。认证成功后，票据保存在 MaiBot 数据目录；电脑辅助程序可以关闭，平时连接先尝试使用保存的票据。</p>
 <div class="bar"><button id="export-login">生成登录请求</button><label>选择辅助程序生成的结果文件<input id="login-file" type="file" accept=".json,application/json"></label></div>
 <label id="request-box" hidden>登录请求（敏感，全选复制到 bnet-login-request.json）<textarea id="login-request" readonly spellcheck="false"></textarea></label>
 <label>登录结果（敏感，仅粘贴辅助程序输出）<textarea id="login-result" maxlength="48000" autocomplete="off" spellcheck="false"></textarea></label>
