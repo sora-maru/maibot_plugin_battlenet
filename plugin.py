@@ -11,8 +11,15 @@ from collections.abc import Mapping
 from maibot_sdk import API, Command, Field, MaiBotPlugin, MessageGateway, PluginConfigBase, Tool
 from maibot_sdk.types import ToolParameterInfo, ToolParamType
 
-from bnet.client import BnetClient
-from bnet.storage import Store
+if __package__:
+    # MaiBot Runner loads plugin.py as a synthetic package so sibling modules
+    # must be imported relatively. The fallback keeps direct local test runs
+    # and older standalone launchers working.
+    from .bnet.client import BnetClient
+    from .bnet.storage import Store
+else:
+    from bnet.client import BnetClient
+    from bnet.storage import Store
 
 GATEWAY = "battlenet.gateway"
 

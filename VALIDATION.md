@@ -1,4 +1,4 @@
-# 0.1.0 验证记录
+# 0.1.1 验证记录
 
 日期：2026-11-26。状态：本地实验版，可安装试用，真实账号业务尚未验证。
 
@@ -9,6 +9,8 @@
 - **23 项 unittest 全部通过**：固定字节帧、半包粘包、非法编码、回调密文/state/域名/过期/路径/重复拒绝、本地真实 HTTP 回调服务、加密票据、账号隔离、持久出站去重、Presence 删除版本、未知时间抑制、模拟流会话、断线认证失败、重连取消、历史分页、发送前会话重查、白名单和配置热更新。
 - 会话流测试使用本机 TCP 服务器和生产 Rpc/Frame 读写；只替换 TLS 建连目标。**并非战网真实账号集成测试**。
 - 执行 Host 1.4.8 未修改的 manifest/WebUI 模型、WebUI 文件加载器、Runner 的 `_build_plugin_registration_payload` 方法和协议模型；实际构造 COMMAND/TOOL/MESSAGE_GATEWAY 组件条目。仅从源码提取相关定义以避免启动完整 Host；配置/按钮引导助手由测试提供。
+- 0.1.1 增加实际 Host `PluginLoader` 的隔离子进程回归：插件目录不加入 `sys.path`，两种目录名共四次加载/卸载及缓存清理；已有无关顶层 `bnet` 模块也不影响插件。实际运行插件 `on_load` / `on_unload`，只模拟 Host 上下文，不进行网络登录。此前 0.1.0 的检查加入了插件根目录，漏掉了此加载路径问题。
+- manifest 分类设为 `game`，并加入插件内的 `icon/battlenet.svg` 本地图标；图标值、路径和 Host 本地资源规则已通过 1.4.8 manifest 模型校验。
 - 真实 SDK 生成并注册 **17 个组件**；管理页全部 API 绑定为私有，并验证参数签名与 Host 参数校验。
 - 浏览器 QA：Edge Chromium + Playwright，Host 1.4.8 的真实 SDK 注入代码、CSP 和 `allow-scripts allow-forms` iframe。父页面转发被模拟，调用真实插件管理 API；战网数据模拟。桌面 1440×1050、手机 390×844，搜索、转义、确认发送、白名单错误、登录请求显示与清理、历史分页共 **16 次串行 bridge 调用**通过，无脚本异常。检查桌面/手机截图。
 - `ruff check --select F` 通过。
@@ -19,13 +21,14 @@
 - 官方页面真实交互、验证码、二次认证、ST 换取及持久登录恢复；浏览器的本地网络授权提示也取决于系统环境。
 - 真实账号创建在线会话、好友列表及游戏状态正确性、双向消息、战网历史分页。
 - 完整 MaiBot Host/Runner 生命周期和 Platform IO 到模型自动回复的端到端流程。
-- 用户 NAS/Docker、Linux ARM64/x86_64 的实机安装；未执行 NAS 登录或配置变更。
+- Linux ARM64/x86_64 的实机安装；未修改用户运行环境或部署配置。
 - 第三方服务长期兼容性、风控策略、票据寿命，以及多天运行稳定性。
 
 ## 重现
 
 ```text
 python tools/check_compat.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0 --run-tests
+python tools/check_host_loader.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0
 python tools/check_webui.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0 --browser /path/to/chromium --screenshots /path/to/qa
 python tools/probe_connection.py
 ```

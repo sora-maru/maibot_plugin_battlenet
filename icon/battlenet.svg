@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">Battle.net</title>
+  <desc id="desc">蓝色圆形中的白色战网风格星形标志</desc>
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#26a8ff"/><stop offset="1" stop-color="#0873d8"/></linearGradient></defs>
+  <circle cx="128" cy="128" r="124" fill="url(#bg)"/>
+  <path fill="#fff" d="M128 38c-13 21-24 37-37 49 17-3 29-10 37-20 8 10 20 17 37 20-13-12-24-28-37-49ZM79 106c-16 4-30 11-43 22 24 2 45 7 61 16-10-14-15-26-18-38Zm98 0c-3 12-8 24-18 38 16-9 37-14 61-16-13-11-27-18-43-22Zm-49 13c-15 0-29 4-42 12 13 2 27 8 42 22 15-14 29-20 42-22-13-8-27-12-42-12Zm-31 48c13 12 24 28 37 49 13-21 24-37 37-49-17 3-29 10-37 20-8-10-20-17-37-20Z"/>
+  <path fill="#fff" opacity=".85" d="M48 152c14 28 39 48 69 55-10-13-17-26-21-39-15-9-31-14-48-16Zm160 0c-17 2-33 7-48 16-4 13-11 26-21 39 30-7 55-27 69-55Z"/>
+</svg>

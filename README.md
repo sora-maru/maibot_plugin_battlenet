@@ -1,27 +1,32 @@
-# 国服战网 MaiBot 插件 0.1.0（实验版）
+# 国服战网 MaiBot 插件 0.1.1（实验版）
 
-这是独立的 Python 插件。按所提供 Athena APK 中可观察到的协议行为重新实现，不包含 APK、反编译代码或安卓运行环境。目标是官方国服战网账号的好友、状态与文本私聊；不是暴雪或网易官方插件。
+这是独立的 Python 插件，分类为“游戏”。按所提供 Athena APK 中可观察到的协议行为重新实现，不包含 APK、反编译代码或安卓运行环境。目标是官方国服战网账号的好友、状态与文本私聊；不是暴雪或网易官方插件。
 
 **当前交付是供真实账号试用的实验版，尚未完成真实账号登录、真实好友查询或消息收发验证。** 本地测试使用模拟服务器、离线回调和官方 MaiBot/SDK 的实际声明模型。请先只验证登录和好友查询，再用愿意配合的好友测试发消息，最后决定是否开启自动回复。
 
-## 运行条件与通用性
+## 运行条件
 
 - 针对 2026-11-26 核对的 MaiBot **1.4.8**、插件 SDK **2.23.0**；声明精确版本，其他版本需重新验证。
 - 插件由 MaiBot 的 Python Runner 加载，只依赖 `cryptography>=50,<51` 和 Python 标准库。系统架构需要有对应 Python/cryptography 支持。
-- 不依赖极空间型号，不依赖某种 Docker 编排方式，不需要 Docker socket、特权模式、安卓模拟器或主机目录硬编码。
-- MaiBot 容器需能出站访问 `cn.actual.battlenet.com.cn:1119`，并具有正确系统时间和 CA 证书。管理页继续使用 MaiBot 原有 WebUI 端口；不需要额外映射回调端口。
-- 插件数据目录由 `ctx.paths.data_dir` 决定；请让 MaiBot 的数据目录随容器重建保持持久化。只持久化插件源码而丢失数据会需要重新登录。
+- MaiBot 运行环境需能访问 `cn.actual.battlenet.com.cn:1119`，并具有正确系统时间和 CA 证书。管理页使用 MaiBot 原有 WebUI；不需要额外开放回调端口。
+- 插件数据目录由 `ctx.paths.data_dir` 决定，请持久保存该目录。丢失票据或加密密钥后需要重新登录。
 
 ## 安装
 
-1. 解压 `maibot_battlenet-0.1.0.zip`，将顶层 `maibot_battlenet` 文件夹放到**当前 MaiBot 实例实际使用的** `plugins/` 目录。保证 `plugins/maibot_battlenet/_manifest.json` 直接存在，避免多套一层。
-2. 通过 MaiBot 的插件管理安装声明的 Python 依赖，再加载或重启插件。若部署需要手动安装，请进入 MaiBot 实际的 Python/Runner 环境执行 `python -m pip install 'cryptography>=50,<51'`，不要安装到 NAS 系统的另一套 Python。
+1. 解压 `maibot_battlenet-0.1.1.zip`，将顶层 `maibot_battlenet` 文件夹放到**当前 MaiBot 实例实际使用的** `plugins/` 目录。保证 `plugins/maibot_battlenet/_manifest.json` 直接存在，避免多套一层。使用插件管理器安装后目录名称可能为 `local_battlenet`，两种名称均支持。
+2. 通过 MaiBot 的插件管理安装声明的 Python 依赖，再加载或重启插件。需要手动安装时，请在 MaiBot 实际使用的 Python/Runner 环境执行 `python -m pip install 'cryptography>=50,<51'`。
 3. 在 MaiBot WebUI 侧栏打开“战网管理”。若未显示，检查是否为上述 Host/SDK 版本、插件是否加载成功以及 `custom_pages` 是否可用。
 4. 配置默认关闭自动连接、模型主动发送和战网自动回复。首次无需配置任何发送白名单即可尝试连接及登录。
 
-## 电脑上的一次性登录辅助程序是什么
+### 从 0.1.0 更新
 
-它是本包中的 `login_helper.py`。它在**你正在操作的电脑**启动临时的 `127.0.0.1` 回调服务和隔离浏览器窗口，让你自己完成官方网页登录及验证码，然后将本次结果写成 JSON 交回插件。插件和辅助程序都不需要你在配置里填写战网密码。
+0.1.1 修复了宿主加载时 `No module named 'bnet'` 的问题。先停用插件，将新版文件覆盖到**已有插件目录**，再重新加载；不要另建第二份相同 ID 的插件。保留现有配置与数据目录。如果热重载仍显示旧错误，请重启 MaiBot。
+
+## 登录辅助程序
+
+本包中的 `login_helper.py` 在电脑上启动临时的 `127.0.0.1` 回调服务，让你自己完成官方网页登录及验证码，然后将本次结果写成 JSON 交回插件。插件和辅助程序都不需要你在配置里填写战网密码。
+
+**不强制安装 Chromium。** 辅助程序收到可直接交接的登录地址时，打开系统默认浏览器；收到需要处理后续跳转的初始登录页时，自动寻找电脑已安装的 Edge/Chrome，并使用独立的临时浏览器会话完成交接，不使用你日常浏览器的个人资料。
 
 “一次性”指每次需要重新认证时运行一次，不是永久保证只运行一次。票据失效、退出账号或丢失数据目录后可能要重做。程序只在当前登录期间运行，完成或过期后自动退出；无需一直在电脑上开着。
 
@@ -32,10 +37,9 @@
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-helper.txt
-.\.venv\Scripts\python.exe -m playwright install chromium
 ```
 
-这些命令只用于电脑辅助程序。MaiBot 容器里不需要 Playwright 或 Chromium。
+已有 Edge/Chrome 时不需要执行浏览器下载命令。以上依赖只用于电脑辅助程序，插件本身不需要 Playwright 或浏览器。
 
 ### 每次登录
 
@@ -44,15 +48,25 @@ py -m venv .venv
 3. 立即在辅助程序目录执行：
 
 ```powershell
-.\.venv\Scripts\python.exe login_helper.py bnet-login-request.json --browser --output bnet-login-result.json
+.\.venv\Scripts\python.exe login_helper.py bnet-login-request.json --output bnet-login-result.json
 ```
 
 4. 在弹出的浏览器里检查域名，自己完成官方登录和可能的验证码/二次认证。辅助程序仅将预期的官方 app 交接改写为当前电脑的临时回调；不读取密码输入框，不绕过验证码。
 5. 程序提示结果已写入后，返回管理页选择 `bnet-login-result.json` 或粘贴其内容，点击“校验并导入登录结果”，稍后刷新状态。
-6. 每次请求约 **4 分钟**过期。过期、断线、请求与结果不匹配时，请重新连接并从头生成，不要复用旧文件。若容器和电脑时间偏差较大，也会校验失败。
+6. 每次请求约 **4 分钟**过期。过期、断线、请求与结果不匹配时，请重新连接并从头生成，不要复用旧文件。MaiBot 运行环境与电脑时间偏差较大也会校验失败。
 7. 完成后删除电脑上的两份登录 JSON。不要发到群聊、工单或公共仓库；只需提供脱敏错误类型和连接事件。
 
-辅助程序是可选执行路径：只有登录需要电脑，正常连接、好友查询和聊天在插件所在环境执行。首版没有提供浏览器容器镜像，也不要求改造 NAS。
+登录完成后可以关闭辅助程序；正常连接、好友查询和聊天由插件运行。
+
+### 浏览器选项
+
+- 不加参数或 `--browser auto`：自动选择上述登录方式。
+- `--browser edge` / `--browser chrome`：使用电脑已安装的 Edge / Chrome。
+- `--browser-executable "C:\完整路径\browser.exe"`：手动指定兼容的浏览器程序。
+- `--browser system`：强制直接打开默认浏览器，仅适用于已经到达官方 app 交接页的请求；初始登录页不能仅靠打开网页完成交接。
+- `--browser chromium`：显式使用 Playwright 管理的 Chromium；仅这一方式需要先执行 `python -m playwright install chromium`。
+
+普通浏览器可以显示官方登录页，但初始登录页完成后还需要把 app 交接绑定到本次回调。因此，自动模式在这类请求中需要借助 Playwright 控制已有浏览器。此功能的真实账号登录仍待验证。
 
 ## 好友与消息
 
@@ -88,6 +102,7 @@ MaiBot 本身的平台识别、回复策略、模型配置也会影响实际回�
 
 ```text
 python tools/check_compat.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0 --run-tests
+python tools/check_host_loader.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0
 python tools/package_plugin.py
 ```
 

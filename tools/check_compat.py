@@ -10,10 +10,23 @@ import sys
 import tomllib
 import types
 import unittest
+import importlib.util
 from pathlib import Path
 from typing import Any, Dict, List
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_as_host_plugin():
+    """Load plugin.py exactly like the tagged Runner's synthetic package."""
+    name = "_maibot_plugin_local_battlenet"
+    spec = importlib.util.spec_from_file_location(
+        name, ROOT / "plugin.py", submodule_search_locations=[str(ROOT)])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
 
 
 def extracted(path, name, *, keep=None, namespace=None):
@@ -37,7 +50,7 @@ def main():
     assert tomllib.loads((host / "pyproject.toml").read_text("utf-8"))["project"]["version"] == "1.4.8"
     assert tomllib.loads((sdk / "pyproject.toml").read_text("utf-8"))["project"]["version"] == "2.23.0"
     sys.path[:0] = [str(ROOT), str(sdk)]
-    import plugin
+    plugin = load_as_host_plugin()
 
     manifest_path = host / "src/plugin_runtime/runner/manifest_validator.py"
     manifest_models = extracted(manifest_path, "bnet_host_manifest", keep=lambda node: not (
@@ -46,7 +59,10 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.1.0"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.1.1"
+    assert manifest.plugin_type == "game"
+    assert manifest.display.icon.type == "local"
+    assert (ROOT / manifest.display.icon.value).is_file()
     assert manifest.host_application.min_version == manifest.host_application.max_version == "1.4.8"
     assert manifest.sdk.min_version == manifest.sdk.max_version == "2.23.0"
     assert raw_manifest["dependencies"] == [{"type": "python_package", "name": "cryptography",
@@ -54,6 +70,7 @@ def main():
     schema = extracted(host / "src/plugin_runtime/webui_schema.py", "bnet_host_webui")
     page = schema.load_webui_extension(str(ROOT)).pages[0]
     instance = plugin.create_plugin()
+    assert type(instance).__module__ == "_maibot_plugin_local_battlenet"
     instance.set_plugin_config({})
     assert not instance.config.gateway.enabled and not instance.config.access.tool_send_enabled
     components = {item["name"]: item for item in instance.get_components()}

@@ -1,7 +1,7 @@
 """Run locally: python login_helper.py request.json --output result.json.
 
-Optional --browser uses an installed Playwright Chromium and intercepts the
-official app handoff. No password fields are read or credentials printed.
+Reuse the default browser for a direct handoff, or an installed Chrome/Edge
+for an initial login flow. No password fields are read or credentials printed.
 """
 
 from __future__ import annotations
@@ -9,6 +9,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import shutil
+import sys
 import threading
 import time
 import webbrowser
@@ -16,8 +19,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty, Queue
 
-from bnet.login import ORIGIN, LoginAttempt, LoginError, handoff_path
-from bnet.storage import private_write
+if __package__:
+    from .bnet.login import ORIGIN, LoginAttempt, LoginError, handoff_path
+    from .bnet.storage import private_write
+else:
+    from bnet.login import ORIGIN, LoginAttempt, LoginError, handoff_path
+    from bnet.storage import private_write
 
 
 class CallbackServer(ThreadingHTTPServer):
@@ -84,13 +91,76 @@ class CallbackHandler(BaseHTTPRequestHandler):
             self.wfile.write(b'{"error":"rejected"}')
 
 
-async def browser_login(attempt: LoginAttempt, server: CallbackServer) -> dict:
+def find_browser(kind: str = "auto") -> Path | None:
+    """Find installed Chrome/Edge; never download a browser or reuse its profile."""
+    names = ("edge", "chrome") if kind == "auto" else (kind,)
+    candidates = []
+    for name in names:
+        if name not in ("edge", "chrome"):
+            continue
+        if sys.platform == "win32":
+            relative = ("Microsoft/Edge/Application/msedge.exe" if name == "edge"
+                        else "Google/Chrome/Application/chrome.exe")
+            for variable in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+                base = os.environ.get(variable)
+                if base:
+                    candidates.append(Path(base) / relative)
+            try:
+                import winreg
+                executable = "msedge.exe" if name == "edge" else "chrome.exe"
+                key_name = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{executable}"
+                for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                    try:
+                        with winreg.OpenKey(hive, key_name) as key:
+                            value, _ = winreg.QueryValueEx(key, None)
+                            candidates.append(Path(value.strip('"')))
+                    except OSError:
+                        pass
+            except ImportError:
+                pass
+        elif sys.platform == "darwin":
+            app, executable = (("Microsoft Edge", "Microsoft Edge") if name == "edge"
+                               else ("Google Chrome", "Google Chrome"))
+            for base in (Path("/Applications"), Path.home() / "Applications"):
+                candidates.append(base / f"{app}.app/Contents/MacOS/{executable}")
+        else:
+            executables = ("microsoft-edge", "microsoft-edge-stable") if name == "edge" else (
+                "google-chrome", "google-chrome-stable")
+            for executable in executables:
+                found = shutil.which(executable)
+                if found:
+                    candidates.append(Path(found))
+    return next((path.resolve() for path in candidates if path.is_file()), None)
+
+
+def browser_launch_options(kind: str = "auto", executable: Path | None = None) -> dict:
+    if executable is not None:
+        path = executable.expanduser().resolve()
+        if not path.is_file():
+            raise LoginError("指定的浏览器程序不存在")
+        return {"executable_path": str(path)}
+    if kind == "chromium":
+        return {}  # Explicit opt-in to the Playwright-managed browser.
+    path = find_browser(kind)
+    if path is None:
+        raise LoginError("未找到 Chrome/Edge；请用 --browser-executable 指定浏览器，"
+                         "或安装 Playwright Chromium 后使用 --browser chromium")
+    return {"executable_path": str(path)}
+
+
+async def browser_login(attempt: LoginAttempt, server: CallbackServer, *,
+                        browser_kind: str = "auto", executable: Path | None = None) -> dict:
     try:
         from playwright.async_api import async_playwright
     except ImportError as exc:
-        raise LoginError("请先安装 playwright 并执行 python -m playwright install chromium") from exc
+        raise LoginError("请先安装 requirements-helper.txt 中的依赖；已有 Chrome/Edge 无需下载 Chromium") from exc
+    options = browser_launch_options(browser_kind, executable)
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=False)
+        try:
+            browser = await playwright.chromium.launch(headless=False, **options)
+        except Exception as exc:
+            raise LoginError("浏览器启动失败；请检查指定的程序是否可运行。使用 --browser chromium 时需先执行 "
+                             "python -m playwright install chromium") from exc
         context = await browser.new_context(locale="zh-CN")
 
         async def route_request(route):
@@ -126,7 +196,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("request", type=Path)
     parser.add_argument("--output", type=Path, default=Path("bnet-login-result.json"))
-    parser.add_argument("--browser", action="store_true", help="在隔离的 Playwright 浏览器中完成整个交接")
+    parser.add_argument("--browser", nargs="?", const="auto", default="auto",
+                        choices=("auto", "system", "edge", "chrome", "chromium"),
+                        help="auto：交接页直接打开默认浏览器，初始页复用 Chrome/Edge；可指定浏览器")
+    parser.add_argument("--browser-executable", type=Path, help="手动指定 Chrome/Edge/Chromium 可执行文件")
     args = parser.parse_args()
     try:
         if args.request.stat().st_size > 20000:
@@ -136,14 +209,18 @@ def main():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            if args.browser:
-                result = asyncio.run(browser_login(attempt, server))
-            elif handoff_path(attempt.web_url):
+            direct = args.browser == "system" or (
+                args.browser == "auto" and args.browser_executable is None and handoff_path(attempt.web_url))
+            if direct:
+                if not handoff_path(attempt.web_url):
+                    raise LoginError("初始登录页需要处理后续交接，请使用默认 auto 或指定 Chrome/Edge")
                 target = attempt.handoff_url(attempt.web_url, server.server_port)
-                webbrowser.open(target)
+                if not webbrowser.open(target):
+                    raise LoginError("未能打开系统默认浏览器")
                 result = server.results.get(timeout=max(1, attempt.expires_at - time.time()))
             else:
-                raise LoginError("服务器返回了初始登录页面，请加 --browser 让辅助程序处理官方交接")
+                result = asyncio.run(browser_login(attempt, server, browser_kind=args.browser,
+                                                  executable=args.browser_executable))
             private_write(args.output.resolve(), json.dumps(result, ensure_ascii=False).encode())
             print("登录结果已写入：" + str(args.output.resolve()))
             print("请立即回到插件管理页导入此文件。不要把请求或结果文件发给其他人。")

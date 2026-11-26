@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "id": "local.battlenet",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "name": "国服战网（实验版）",
   "description": "国服战网好友、在线状态、文本私聊与可选麦麦自动回复。需要电脑辅助完成官方网页登录；协议兼容性待真实账号验证。",
   "author": {"name": "本地项目维护者", "url": "http://localhost/local.battlenet"},
@@ -10,8 +10,8 @@
   "host_application": {"min_version": "1.4.8", "max_version": "1.4.8"},
   "sdk": {"min_version": "2.23.0", "max_version": "2.23.0"},
   "dependencies": [{"type": "python_package", "name": "cryptography", "version_spec": ">=50.0.0,<51"}],
-  "plugin_type": "extension",
+  "plugin_type": "game",
   "capabilities": ["send.text"],
   "i18n": {"default_locale": "zh-CN", "supported_locales": ["zh-CN"]},
-  "display": {"icon": {"type": "lucide", "value": "message-circle"}}
+  "display": {"icon": {"type": "local", "value": "icon/battlenet.svg", "fallback": "gamepad-2", "background": "#148EFF"}}
 }
