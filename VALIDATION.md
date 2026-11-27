@@ -40,4 +40,4 @@ python tools/check_webui.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/
 python tools/package_plugin.py
 ```
 
-本地提交、推送、Release 和市场上架是独立状态。项目没有配置远程仓库。包不含原 APK、反编译文件、真实票据或测试环境。
+本地提交、推送、Release 和市场上架是独立状态。项目仓库地址为 https://github.com/sora-maru/maibot_plugin_battlenet；实际上传状态以 Git 远程分支为准。包不含原 APK、反编译文件、真实票据或测试环境。
