@@ -214,9 +214,10 @@ class BattleNetPlugin(MaiBotPlugin):
             friend = item["friend"]
             name = friend.get("note") or friend.get("battle_tag") or friend["id"]
             tag = friend.get("battle_tag") or friend["id"]
+            label = name if name == tag else f"{name}（{tag}）"
             action = {"bnet_online": "战网上线", "bnet_offline": "战网离线",
                       "game_online": "进入游戏", "game_offline": "退出游戏"}[kind]
-            content = f"战网好友 {name}（{tag}）：{action}" + (f" · {item['game']}" if item.get("game") else "")
+            content = f"{label}：{action}" + (f" · {item['game']}" if item.get("game") else "")
             receivers = config.bnet_targets if kind.startswith("bnet_") else config.game_targets
         for target in receivers:
             try:
@@ -366,8 +367,8 @@ class BattleNetPlugin(MaiBotPlugin):
                 reply = "当前会话 ID：" + stream_id
             elif operation == "好友":
                 items = (await self.web_friends())["friends"]
-                rows = [f"{f['battle_tag']} · {f['status']}" + (f" · {f['game']}" if f.get("game") else "")
-                        + ("（缓存）" if f.get("cached", True) else "") for f in items]
+                rows = [f"{number}. {f['battle_tag']} · {f['status']}" + (f" · {f['game']}" if f.get("game") else "")
+                        + ("（缓存）" if f.get("cached", True) else "") for number, f in enumerate(items, 1)]
                 reply = f"战网好友（{len(items)} 位）：\n" + ("\n".join(rows) or "暂无好友")
                 if len(reply) > 5800:
                     reply = reply[:5800] + "\n名单过长，完整内容请到战网管理页查看。"

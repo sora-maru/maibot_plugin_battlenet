@@ -96,7 +96,7 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
              ("/战网 状态", "战网：已连接；账号：玩家#1234；好友：1"),
              ("/战网 连接", "正在连接，请稍后刷新状态；需要网页登录时下载本次登录请求"),
              ("/战网 断开", "战网已断开。"),
-             ("/战网 好友", "战网好友（1 位）：\nFriend#9 · 在线"),
+             ("/战网 好友", "战网好友（1 位）：\n1. Friend#9 · 在线"),
              ("/战网 会话", "当前会话 ID：session-test")]
     cases += [(text.removeprefix("/"), expected) for text, expected in cases]
     for user_id in ("123", "unauthorized"):
@@ -141,7 +141,7 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.2.1"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.2.2"
     assert manifest.plugin_type == "game"
     assert manifest.display.icon.type == "local"
     assert (ROOT / manifest.display.icon.value).is_file()
