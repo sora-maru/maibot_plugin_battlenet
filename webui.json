@@ -35,6 +35,9 @@
       "refresh": {"api": "bnet_refresh"},
       "presence": {"api": "bnet_presence", "parameters": {
         "peer": {"type": "string", "required": true, "max_length": 20}
+      }},
+      "friend_friends": {"api": "bnet_friend_friends", "parameters": {
+        "peer": {"type": "string", "required": true, "max_length": 20}
       }}
     }
   }]

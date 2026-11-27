@@ -67,6 +67,18 @@ async def main():
         "game": "", "details": "", "cached": True}}
     async def presence(peer):
         return friends[peer]
+    friend_friends_mode = "success"
+    async def friend_friends(peer):
+        if friend_friends_mode == "denied":
+            raise ValueError("战网服务端拒绝查看该好友的好友列表（错误码 3）")
+        items = [] if friend_friends_mode == "empty" else [
+            {"id": "11", "battle_tag": '<img src=x onerror="window.pwned=true">Other#11'},
+            {"id": "12", "battle_tag": ""}]
+        return {"friends": items, "complete": friend_friends_mode != "partial",
+            "warning": "查询超时，当前仅显示已取得的部分名单。" if friend_friends_mode == "partial" else "", "pages": 1}
+    def require_friend(peer):
+        if not instance.client.ready or peer not in instance.client.friends:
+            raise ValueError("目标必须是已连接账号的好友")
     async def import_login(payload):
         ticket = attempt.consume(payload)
         instance.store.save_ticket(ticket)
@@ -87,7 +99,7 @@ async def main():
             "login_request_id": instance.client.attempt.request_id if instance.client.attempt else "",
             "login_expires_at": instance.client.attempt.expires_at if instance.client.attempt else 0},
         login_request=attempt.request, query_presence=presence, import_login=import_login, refresh=refresh,
-        stop=stop, set_state=set_state)
+        stop=stop, set_state=set_state, require_friend=require_friend, query_friend_friends=friend_friends)
     instance._ctx = types.SimpleNamespace(logger=logging.getLogger("bnet-browser"))
     components = {c["name"]: c for c in instance.get_components()}
     loop = asyncio.get_running_loop()
@@ -187,6 +199,36 @@ async def main():
             await frame.locator("#connection").filter(has_text="已连接").wait_for()
             assert await frame.locator("#request-download").get_attribute("href") is None
             assert not await frame.locator("#login-result").input_value()
+            for mode in ("success", "empty", "partial", "denied", "success"):
+                friend_friends_mode = mode
+                await frame.locator("[data-friend-friends='9']").click()
+                message = frame.locator("#friend-friends-message")
+                await message.filter(has_text="拒绝" if mode == "denied" else "已取得").wait_for()
+                assert await frame.locator("#friend-friends-list img").count() == 0
+                if mode in ("success", "partial"):
+                    assert "未公开 BattleTag" in await frame.locator("#friend-friends-list").inner_text()
+                    assert await frame.locator("#friend-friends-list tr").count() == 2
+                if mode == "partial":
+                    assert "部分名单" in await message.inner_text()
+                if mode == "empty":
+                    assert "没有可显示" in await frame.locator("#friend-friends-list").inner_text()
+                if mode == "success":
+                    await frame.locator("#friend-friends-search").fill("12")
+                    assert await frame.locator("#friend-friends-list tr").count() == 1
+                    await frame.locator("#friend-friends-search").fill("")
+            await frame.locator("#friend-friends-panel").scroll_into_view_if_needed()
+            await page.frames[1].evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+            await asyncio.sleep(0.2)
+            await page.screenshot(path=str(args.screenshots / "friend-friends-desktop.png"), full_page=True)
+            await page.set_viewport_size({"width": 390, "height": 844})
+            await frame.locator("#friend-friends-panel").scroll_into_view_if_needed()
+            await page.frames[1].evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+            await asyncio.sleep(0.2)
+            await page.screenshot(path=str(args.screenshots / "friend-friends-mobile.png"), full_page=True)
+            assert await page.frames[1].evaluate("document.documentElement.scrollWidth <= innerWidth")
+            await page.set_viewport_size({"width": 1440, "height": 1050})
+            await frame.locator("#close-friend-friends").click()
+            assert not await frame.locator("#friend-friends-panel").is_visible()
             await frame.locator("[data-notify='9'][data-category='bnet']").check()
             await frame.locator("#notice").filter(has_text="已保存").wait_for()
             await frame.locator("#reload").click()

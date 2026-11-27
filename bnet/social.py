@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from .wire import Message
+from .wire import Message, ProtocolError
 
 STATUS = {0: "离线", 1: "在线", 2: "离开", 3: "忙碌"}
 GAMES = {"Pro": "守望先锋", "WoW": "魔兽世界", "WTCG": "炉石传说", "D3": "暗黑破坏神 III",
@@ -28,6 +28,22 @@ def decode_friends(data: bytes) -> dict[str, dict]:
                               "note": note, "favorite": favorite, "status": "未知", "game": "",
                               "details": "", "games": [], "game_known": False, "updated_at": 0, "cached": False}
     return result
+
+
+def decode_friend_of_friends(data: bytes) -> tuple[list[dict], int]:
+    """FRIENDS 7 uses BattleTag field 4, unlike the owner's list (field 3)."""
+    message = Message(data)
+    if any(kind != 2 for kind, _ in message.fields.get(1, [])):
+        raise ProtocolError("好友的好友条目类型无效")
+    if any(kind != 0 for kind, _ in message.fields.get(2, [])):
+        raise ProtocolError("好友的好友分页标记类型无效")
+    items = []
+    for item in message.messages(1):
+        peer = item.integer(1)
+        if not peer:
+            raise ProtocolError("好友的好友条目缺少账号 ID")
+        items.append({"id": str(peer), "battle_tag": item.string(4)})
+    return items, message.integer(2)
 
 
 def decode_value(value: Message):

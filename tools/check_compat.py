@@ -80,6 +80,9 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
     folder = tempfile.TemporaryDirectory()
     instance.store = plugin.Store(Path(folder.name))
     instance.client = types.SimpleNamespace(ready=True, owner="2", friends={"9": friend},
+        require_friend=lambda peer: None,
+        query_friend_friends=AsyncMock(return_value={"friends": [{"id": "11", "battle_tag": "Other#11"}],
+            "complete": True, "warning": "", "pages": 1}),
         start=AsyncMock(), stop=AsyncMock(), status=Mock(return_value={
             "state": "已连接", "battle_tag": "玩家#1234", "friend_count": 1}))
     instance._ctx = types.SimpleNamespace(send=types.SimpleNamespace(text=AsyncMock()))
@@ -99,6 +102,8 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
              ("/战网 好友", "战网好友（1 位）：\n1. Friend#9 · 在线"),
              ("/战网 会话", "当前会话 ID：session-test"),
              ("/战网 全部命令", plugin.COMMAND_HELP),
+             ("/战网 好友的好友 1", "Friend#9 的好友（已取得 1 位）：\n1. Other#11（账号 ID：11）\n仅显示服务端允许查看的名单，不包含当前登录账号；未返回实时状态。"),
+             ("/战网 好友的好友 Friend#9", "Friend#9 的好友（已取得 1 位）：\n1. Other#11（账号 ID：11）\n仅显示服务端允许查看的名单，不包含当前登录账号；未返回实时状态。"),
              ("/战网 推送 游戏 开启 1", "已开启 Friend#9 的游戏状态推送。接收目标和上下线类型仍按插件通知配置生效。"),
              ("/战网 推送 游戏 关闭 Friend#9", "已关闭 Friend#9 的游戏状态推送。"),
              ("/战网 推送 战网 打开 Friend#9", "已开启 Friend#9 的战网状态推送。接收目标和上下线类型仍按插件通知配置生效。"),
@@ -127,12 +132,14 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
     assert matcher(registry, "战网 推送 未知 开启 1") is None
     assert matcher(registry, "战网 推送 游戏 开启 1\n战网 推送 全部 关闭 1") is None
     assert matcher(registry, "战网 全部命令 多余参数") is None
+    assert matcher(registry, "战网 好友的好友") is None
+    assert matcher(registry, "战网 好友的好友 1\n战网 状态") is None
     instance.set_plugin_config({**config, "access": {**config["access"], "query_blacklist": ["qq:999"]}})
     blocked_help = await instance.command_control(platform="qq", user_id="999", operation="全部命令", stream_id="session-test")
     assert "黑名单" in blocked_help[1]
     instance.store.close()
     folder.cleanup()
-    print("PASS Host 1.4.8 command matcher → nested RPC args → Runner: 22 slash/unslashed commands, public help with blacklist, admin controls and categorized push switches")
+    print("PASS Host 1.4.8 command matcher → nested RPC args → Runner: 26 slash/unslashed commands, friend-of-friend queries, public help with blacklist, admin controls and categorized push switches")
 
 
 def main():
@@ -154,7 +161,7 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.2.4"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.2.5"
     assert manifest.plugin_type == "game"
     assert manifest.display.icon.type == "local"
     assert (ROOT / manifest.display.icon.value).is_file()
@@ -173,7 +180,7 @@ def main():
     assert all(item["type"] != "MESSAGE_GATEWAY" for item in components.values())
     assert "battlenet_send_text" not in components and "bnet_send" not in components
     examples = {"friends": {"query": "", "status": "all"}, "login_import": {"payload": "{}"},
-                "presence": {"peer": "2"}, "notify_friend": {"peer": "2", "enabled": True},
+                "presence": {"peer": "2"}, "friend_friends": {"peer": "2"}, "notify_friend": {"peer": "2", "enabled": True},
                 "credentials_export": {"password": "test-password"},
                 "credentials_import": {"payload": "{}", "password": "test-password"}}
     for name, binding in {**page.queries, **page.actions}.items():

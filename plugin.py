@@ -15,6 +15,7 @@ from pydantic import field_validator
 COMMAND_HELP = """战网全部命令（均可在前面加 /）：
 战网 / 战网 状态 — 查看连接状态、账号和好友数量
 战网 好友 — 查看带序号的好友、在线及游戏状态
+战网 好友的好友 1 — 查看指定好友的好友列表；1 可换成完整 BattleTag
 战网 全部命令 — 显示本命令列表
 
 以下命令仅限插件配置中的“管理员 QQ”：
@@ -368,6 +369,14 @@ class BattleNetPlugin(MaiBotPlugin):
     async def web_presence(self, peer: str):
         return await self.require_client().query_presence(peer)
 
+    @API("bnet_friend_friends", description="查询指定好友的好友列表，仅返回战网服务端允许查看的数据")
+    async def web_friend_friends(self, peer: str):
+        client = self.require_client()
+        client.require_friend(peer)
+        target = {"id": peer, "battle_tag": client.friends[peer]["battle_tag"]}
+        result = await client.query_friend_friends(peer)
+        return {**result, "target": target}
+
     @Tool("battlenet_friends", description="查询我的国服战网好友及在线/游戏状态，默认允许查询，受用户和群黑名单限制",
           parameters=[ToolParameterInfo(name="query", description="昵称、备注、BattleTag 或账号 ID；空为全部",
                                         required=False, default="")])
@@ -375,7 +384,7 @@ class BattleNetPlugin(MaiBotPlugin):
         self._query_access(platform, user_id, group_id)
         return {"content": json.dumps(await self.web_friends(query), ensure_ascii=False)}
 
-    def _notification_friend(self, selector: str, context: tuple) -> dict:
+    def _resolve_friend(self, selector: str, context: tuple) -> dict:
         client = self.require_client()
         if selector.isdecimal():
             saved = self.friend_lists.get(context)
@@ -393,27 +402,38 @@ class BattleNetPlugin(MaiBotPlugin):
             raise ValueError("未找到唯一好友，请使用完整 BattleTag（昵称#编号），或先查询名单后使用序号。")
         return matches[0]
 
-    @Command("battlenet_control", pattern=r"^/?战网(?:\s+(?P<operation>状态|连接|断开|好友|会话|全部命令)|\s+(?P<push_operation>推送)\s+(?P<category>游戏|战网|全部)\s+(?P<switch>开启|打开|关闭)\s+(?P<friend_selector>\S[^\r\n]{0,119}?))?\s*$")
+    @Command("battlenet_control", pattern=r"^/?战网(?:\s+(?P<operation>状态|连接|断开|好友|会话|全部命令)|\s+(?P<friends_operation>好友的好友)\s+(?P<friends_selector>\S[^\r\n]{0,119}?)|\s+(?P<push_operation>推送)\s+(?P<category>游戏|战网|全部)\s+(?P<switch>开启|打开|关闭)\s+(?P<friend_selector>\S[^\r\n]{0,119}?))?\s*$")
     async def command_control(self, operation: str = "状态", stream_id: str = "", user_id: str = "",
                               platform: str = "", group_id: str = "", matched_groups: dict | None = None,
-                              category: str = "", switch: str = "", friend_selector: str = "", **kwargs):
+                              category: str = "", switch: str = "", friend_selector: str = "", friends_selector: str = "", **kwargs):
         groups = matched_groups or {}
-        operation = groups.get("push_operation") or groups.get("operation") or operation or "状态"
+        operation = groups.get("friends_operation") or groups.get("push_operation") or groups.get("operation") or operation or "状态"
         context = (platform, stream_id, user_id, group_id)
         try:
-            if operation in ("状态", "好友", "全部命令"):
+            if operation in ("状态", "好友", "全部命令", "好友的好友"):
                 self._query_access(platform, user_id, group_id)
             elif f"{platform}:{user_id}" not in self.config.access.admin_ids:
                 raise ValueError("当前账号未配置为战网插件管理员。")
             if operation == "全部命令":
                 reply = COMMAND_HELP
+            elif operation == "好友的好友":
+                selector = (groups.get("friends_selector") or friends_selector).strip()
+                friend = self._resolve_friend(selector, context)
+                result = await self.web_friend_friends(friend["id"])
+                rows = [f"{number}. {item['battle_tag'] or '未公开 BattleTag'}（账号 ID：{item['id']}）"
+                        for number, item in enumerate(result["friends"], 1)]
+                reply = f"{result['target']['battle_tag']} 的好友（已取得 {len(rows)} 位{'，部分名单' if not result['complete'] else ''}）：\n"
+                reply += "\n".join(rows) or "服务端未返回可显示的好友。"
+                if len(reply) > 5600:
+                    reply = reply[:5600] + "\n名单过长，完整查询结果请到战网管理页查看。"
+                reply += "\n" + (result["warning"] or "仅显示服务端允许查看的名单，不包含当前登录账号；未返回实时状态。")
             elif operation == "推送":
                 category = groups.get("category") or category
                 switch = groups.get("switch") or switch
                 selector = (groups.get("friend_selector") or friend_selector).strip()
                 if category not in ("游戏", "战网", "全部") or switch not in ("开启", "打开", "关闭") or not selector:
                     raise ValueError("用法：战网 推送 游戏/战网/全部 开启/关闭 好友序号或完整BattleTag")
-                friend = self._notification_friend(selector, context)
+                friend = self._resolve_friend(selector, context)
                 enabled = switch != "关闭"
                 await self.web_notify_friend(friend["id"], enabled, {"游戏": "game", "战网": "bnet", "全部": "all"}[category])
                 reply = f"已{'开启' if enabled else '关闭'} {friend['battle_tag']} 的{category}状态推送。"

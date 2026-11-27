@@ -9,9 +9,9 @@ from collections.abc import Awaitable, Callable
 
 from .login import LoginAttempt
 from .rpc import Rpc, RpcError
-from .social import Presence, decode_friends
+from .social import Presence, decode_friend_of_friends, decode_friends
 from .storage import Store
-from .wire import Message, blob, fixed32, text, uint, varint
+from .wire import Message, ProtocolError, blob, fixed32, text, uint, varint
 
 AUTH = 0x0DECFC01
 SESSION = 0x7B37D770
@@ -436,6 +436,54 @@ class BnetClient:
         self.friends[peer].update(self.presence.summary(peer))
         await self.emit("presence", {"friends": [dict(self.friends[peer])]})
         return self.friends[peer]
+
+    async def query_friend_friends(self, peer: str) -> dict:
+        self.require_friend(peer)
+        rpc, owner = self.rpc, self.owner
+        found, cursors = {}, set()
+        cursor, pages, complete, warning = 0, 0, False, ""
+
+        def unchanged():
+            if self.rpc is not rpc or self.owner != owner or not self.ready or peer not in self.friends:
+                raise ConnectionError("查询期间战网会话或目标好友已改变，请重新查询")
+
+        try:
+            # Bound the whole operation below the Host's 60-second bridge timeout.
+            async with asyncio.timeout(20):
+                for _ in range(20):
+                    unchanged()
+                    body = uint(1, int(peer)) + (uint(2, cursor) if cursor else b"")
+                    response = await rpc.call(FRIENDS, 7, body, timeout=5)
+                    unchanged()
+                    items, next_cursor = decode_friend_of_friends(response.body)
+                    pages += 1
+                    for item in items:
+                        if item["id"] != owner:
+                            if item["id"] not in found or item["battle_tag"]:
+                                found[item["id"]] = item
+                    if not next_cursor:
+                        complete = True
+                        break
+                    if next_cursor in cursors:
+                        warning = "服务器重复返回分页标记，当前仅显示已取得的部分名单。"
+                        break
+                    cursors.add(next_cursor)
+                    cursor = next_cursor
+                else:
+                    warning = "已达到 20 页查询上限，当前仅显示已取得的部分名单。"
+        except RpcError as exc:
+            # A denial on any page must not be presented as an empty/successful list.
+            raise ValueError(f"战网服务端拒绝查看该好友的好友列表（错误码 {exc.status}）；可能受对方隐私设置、权限或服务限制。") from None
+        except asyncio.TimeoutError:
+            unchanged()
+            if not pages:
+                raise ValueError("查询对方好友列表超时，请稍后重试。") from None
+            warning = "查询超时，当前仅显示已取得的部分名单。"
+        except ProtocolError:
+            raise ValueError("无法解析战网返回的好友列表，可能是协议已变化。") from None
+        unchanged()
+        items = sorted(found.values(), key=lambda item: (not bool(item["battle_tag"]), item["battle_tag"].casefold(), int(item["id"])))
+        return {"friends": items, "complete": complete, "warning": warning, "pages": pages}
 
     def require_friend(self, peer: str) -> None:
         if not self.ready:
