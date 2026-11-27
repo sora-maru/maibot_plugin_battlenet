@@ -45,7 +45,7 @@ class ConnectionSection(PluginConfigBase):
 
 class AccessSection(PluginConfigBase):
     __ui_label__ = "查询与管理权限"
-    admin_ids: list[str] = Field(default_factory=list, description="可连接、断开和查看会话 ID 的管理员；也接收凭证失效通知。格式 qq:123",
+    admin_ids: list[str] = Field(default_factory=list, description="可连接、断开、管理好友推送和查看会话 ID 的管理员；也接收凭证失效通知。格式 qq:123",
                                 json_schema_extra=ui("管理员 QQ"))
     query_blacklist: list[str] = Field(default_factory=list, description="默认所有会话可查询；屏蔽 QQ 用户或群。格式 qq:123、qqgroup:123，支持空格分隔",
                                       json_schema_extra=ui("查询黑名单"))
@@ -99,6 +99,7 @@ class BattleNetPlugin(MaiBotPlugin):
         self.notify_queue: asyncio.Queue = asyncio.Queue(maxsize=200)
         self.notify_task = None
         self.credential_notified = False
+        self.friend_lists: dict[tuple, tuple[str, list[str], float]] = {}
 
     async def on_load(self):
         self.store = Store(self.ctx.paths.data_dir, os.environ.get("BNET_MASTER_KEY", ""))
@@ -209,7 +210,8 @@ class BattleNetPlugin(MaiBotPlugin):
         else:
             client = self.require_client()
             if (not client.ready or (client.owner, client.started) != (item["owner"], item["epoch"])
-                    or item["friend"]["id"] not in self.store.notify_friends(client.owner) or not getattr(config, kind)):
+                    or item["friend"]["id"] not in self.store.notify_friends(client.owner, kind.split("_", 1)[0])
+                    or not getattr(config, kind)):
                 return
             friend = item["friend"]
             name = friend.get("note") or friend.get("battle_tag") or friend["id"]
@@ -316,18 +318,21 @@ class BattleNetPlugin(MaiBotPlugin):
         client = self.require_client()
         needle = query.strip().casefold()
         selected = set(self.store.notify_friends(client.owner))
-        items = [{**item, "notify": item["id"] in selected} for item in client.friends.values()
+        bnet_selected = set(self.store.notify_friends(client.owner, "bnet"))
+        game_selected = set(self.store.notify_friends(client.owner, "game"))
+        items = [{**item, "notify": item["id"] in selected, "notify_bnet": item["id"] in bnet_selected,
+                  "notify_game": item["id"] in game_selected} for item in client.friends.values()
                  if (not needle or needle in json.dumps(item, ensure_ascii=False).casefold())
                  and (status == "all" or item["status"] == status)]
         items.sort(key=lambda item: (item.get("cached", True), item["status"] in ("离线", "未知"), item["battle_tag"]))
         return {"friends": items, "connected": client.ready}
 
-    @API("bnet_notify_friend", description="为当前账号选择或取消一位通知好友；默认不勾选")
-    async def web_notify_friend(self, peer: str, enabled: bool):
+    @API("bnet_notify_friend", description="为当前账号选择或取消一位好友的战网/游戏推送；默认不勾选")
+    async def web_notify_friend(self, peer: str, enabled: bool, category: str = "all"):
         client = self.require_client()
         if not client.owner or peer not in client.friends:
             raise ValueError("请先登录并从当前账号好友列表选择")
-        self.store.set_notify_friend(client.owner, peer, enabled)
+        self.store.set_notify_friend(client.owner, peer, enabled, category)
         return {"success": True}
 
     @API("bnet_refresh", description="重新获取战网好友名单")
@@ -349,16 +354,49 @@ class BattleNetPlugin(MaiBotPlugin):
         self._query_access(platform, user_id, group_id)
         return {"content": json.dumps(await self.web_friends(query), ensure_ascii=False)}
 
-    @Command("battlenet_control", pattern=r"^/?战网(?:\s+(?P<operation>状态|连接|断开|好友|会话))?\s*$")
+    def _notification_friend(self, selector: str, context: tuple) -> dict:
+        client = self.require_client()
+        if selector.isdecimal():
+            saved = self.friend_lists.get(context)
+            if not saved or saved[0] != client.owner or time.monotonic() - saved[2] > 1800:
+                raise ValueError("请先在当前会话发送“战网 好友”，再使用其中的序号（30 分钟有效）。")
+            index = int(selector)
+            if not 1 <= index <= len(saved[1]):
+                raise ValueError("好友序号超出范围，请重新查询“战网 好友”。")
+            peer = saved[1][index - 1]
+            if peer not in client.friends:
+                raise ValueError("该好友已不在当前名单，请重新查询“战网 好友”。")
+            return client.friends[peer]
+        matches = [friend for friend in client.friends.values() if friend.get("battle_tag", "").casefold() == selector.casefold()]
+        if len(matches) != 1:
+            raise ValueError("未找到唯一好友，请使用完整 BattleTag（昵称#编号），或先查询名单后使用序号。")
+        return matches[0]
+
+    @Command("battlenet_control", pattern=r"^/?战网(?:\s+(?P<operation>状态|连接|断开|好友|会话)|\s+(?P<push_operation>推送)\s+(?P<category>游戏|战网|全部)\s+(?P<switch>开启|打开|关闭)\s+(?P<friend_selector>\S[^\r\n]{0,119}?))?\s*$")
     async def command_control(self, operation: str = "状态", stream_id: str = "", user_id: str = "",
-                              platform: str = "", group_id: str = "", matched_groups: dict | None = None, **kwargs):
-        operation = (matched_groups or {}).get("operation") or operation or "状态"
+                              platform: str = "", group_id: str = "", matched_groups: dict | None = None,
+                              category: str = "", switch: str = "", friend_selector: str = "", **kwargs):
+        groups = matched_groups or {}
+        operation = groups.get("push_operation") or groups.get("operation") or operation or "状态"
+        context = (platform, stream_id, user_id, group_id)
         try:
             if operation in ("状态", "好友"):
                 self._query_access(platform, user_id, group_id)
             elif f"{platform}:{user_id}" not in self.config.access.admin_ids:
                 raise ValueError("当前账号未配置为战网插件管理员。")
-            if operation == "连接":
+            if operation == "推送":
+                category = groups.get("category") or category
+                switch = groups.get("switch") or switch
+                selector = (groups.get("friend_selector") or friend_selector).strip()
+                if category not in ("游戏", "战网", "全部") or switch not in ("开启", "打开", "关闭") or not selector:
+                    raise ValueError("用法：战网 推送 游戏/战网/全部 开启/关闭 好友序号或完整BattleTag")
+                friend = self._notification_friend(selector, context)
+                enabled = switch != "关闭"
+                await self.web_notify_friend(friend["id"], enabled, {"游戏": "game", "战网": "bnet", "全部": "all"}[category])
+                reply = f"已{'开启' if enabled else '关闭'} {friend['battle_tag']} 的{category}状态推送。"
+                if enabled:
+                    reply += "接收目标和上下线类型仍按插件通知配置生效。"
+            elif operation == "连接":
                 reply = (await self.web_connect())["message"]
             elif operation == "断开":
                 await self.web_disconnect()
@@ -372,6 +410,12 @@ class BattleNetPlugin(MaiBotPlugin):
                 reply = f"战网好友（{len(items)} 位）：\n" + ("\n".join(rows) or "暂无好友")
                 if len(reply) > 5800:
                     reply = reply[:5800] + "\n名单过长，完整内容请到战网管理页查看。"
+                self.friend_lists = {key: value for key, value in self.friend_lists.items()
+                                     if time.monotonic() - value[2] <= 1800}
+                self.friend_lists.pop(context, None)
+                if len(self.friend_lists) >= 200:
+                    self.friend_lists.pop(next(iter(self.friend_lists)))
+                self.friend_lists[context] = (self.client.owner, [friend["id"] for friend in items], time.monotonic())
             else:
                 state = self.require_client(enabled=False).status()
                 reply = f"战网：{state['state']}；账号：{state['battle_tag'] or '未登录'}；好友：{state['friend_count']}"

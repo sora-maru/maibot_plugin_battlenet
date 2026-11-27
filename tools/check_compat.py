@@ -97,13 +97,18 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
              ("/战网 连接", "正在连接，请稍后刷新状态；需要网页登录时下载本次登录请求"),
              ("/战网 断开", "战网已断开。"),
              ("/战网 好友", "战网好友（1 位）：\n1. Friend#9 · 在线"),
-             ("/战网 会话", "当前会话 ID：session-test")]
+             ("/战网 会话", "当前会话 ID：session-test"),
+             ("/战网 推送 游戏 开启 1", "已开启 Friend#9 的游戏状态推送。接收目标和上下线类型仍按插件通知配置生效。"),
+             ("/战网 推送 游戏 关闭 Friend#9", "已关闭 Friend#9 的游戏状态推送。"),
+             ("/战网 推送 战网 打开 Friend#9", "已开启 Friend#9 的战网状态推送。接收目标和上下线类型仍按插件通知配置生效。"),
+             ("/战网 推送 全部 关闭 1", "已关闭 Friend#9 的全部状态推送。")]
     cases += [(text.removeprefix("/"), expected) for text, expected in cases]
     for user_id in ("123", "unauthorized"):
         for text, expected in cases:
             entry, groups = matcher(registry, text)
             assert entry is command
-            if user_id != "123" and text.removeprefix("/") in ("战网 连接", "战网 断开", "战网 会话"):
+            if user_id != "123" and (text.removeprefix("/") in ("战网 连接", "战网 断开", "战网 会话")
+                                     or text.removeprefix("/").startswith("战网 推送 ")):
                 expected = "当前账号未配置为战网插件管理员。"
             message = types.SimpleNamespace(platform="qq", session_id="session-test", processed_plain_text=text,
                 message_info=types.SimpleNamespace(group_info=None, additional_config={},
@@ -117,9 +122,12 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
     assert matcher(registry, "/战网 好友 多余参数") is None
     assert matcher(registry, "战网 好友 多余参数") is None
     assert matcher(registry, "帮我看看战网 好友") is None
+    assert matcher(registry, "战网 推送 游戏 开启") is None
+    assert matcher(registry, "战网 推送 未知 开启 1") is None
+    assert matcher(registry, "战网 推送 游戏 开启 1\n战网 推送 全部 关闭 1") is None
     instance.store.close()
     folder.cleanup()
-    print("PASS Host 1.4.8 command matcher → nested RPC args → Runner: 12 slash/unslashed commands, public queries, admin controls")
+    print("PASS Host 1.4.8 command matcher → nested RPC args → Runner: 20 slash/unslashed commands, public queries, admin controls and categorized push switches")
 
 
 def main():
@@ -141,7 +149,7 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.2.2"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.2.3"
     assert manifest.plugin_type == "game"
     assert manifest.display.icon.type == "local"
     assert (ROOT / manifest.display.icon.value).is_file()

@@ -49,6 +49,13 @@ class Store:
                 owner TEXT NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(owner,peer));
             CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, payload TEXT NOT NULL);
         """)
+        # Existing selections enabled both kinds. Add columns once so upgrades
+        # preserve that behavior without re-enabling choices on later reloads.
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(notify_friends)")}
+        for category in ("bnet", "game"):
+            if category not in columns:
+                self.db.execute(f"ALTER TABLE notify_friends ADD COLUMN {category} INTEGER NOT NULL DEFAULT 1")
+        self.db.commit()
 
     def ticket(self) -> str:
         path = self.directory / "credential.bin"
@@ -74,14 +81,20 @@ class Store:
         row = self.db.execute("SELECT payload FROM friends WHERE owner=?", (owner,)).fetchone()
         return json.loads(row[0]) if row else []
 
-    def notify_friends(self, owner: str) -> list[str]:
-        return [row[0] for row in self.db.execute("SELECT peer FROM notify_friends WHERE owner=? ORDER BY peer", (owner,))]
+    def notify_friends(self, owner: str, category: str = "all") -> list[str]:
+        if category not in ("all", "bnet", "game"):
+            raise ValueError("推送类型必须是战网、游戏或全部")
+        condition = "(bnet=1 OR game=1)" if category == "all" else f"{category}=1"
+        return [row[0] for row in self.db.execute(
+            f"SELECT peer FROM notify_friends WHERE owner=? AND {condition} ORDER BY peer", (owner,))]
 
-    def set_notify_friend(self, owner: str, peer: str, enabled: bool) -> None:
-        if enabled:
-            self.db.execute("INSERT OR IGNORE INTO notify_friends VALUES (?,?)", (owner, peer))
-        else:
-            self.db.execute("DELETE FROM notify_friends WHERE owner=? AND peer=?", (owner, peer))
+    def set_notify_friend(self, owner: str, peer: str, enabled: bool, category: str = "all") -> None:
+        if category not in ("all", "bnet", "game"):
+            raise ValueError("推送类型必须是战网、游戏或全部")
+        self.db.execute("INSERT OR IGNORE INTO notify_friends (owner,peer,bnet,game) VALUES (?,?,0,0)", (owner, peer))
+        for column in (("bnet", "game") if category == "all" else (category,)):
+            self.db.execute(f"UPDATE notify_friends SET {column}=? WHERE owner=? AND peer=?", (int(enabled), owner, peer))
+        self.db.execute("DELETE FROM notify_friends WHERE owner=? AND peer=? AND bnet=0 AND game=0", (owner, peer))
         self.db.commit()
 
     def setting(self, name: str, default=None):

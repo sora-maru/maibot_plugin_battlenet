@@ -152,9 +152,9 @@ async def main():
             await page.goto(f"http://127.0.0.1:{server.server_port}")
             frame = page.frame_locator("iframe")
             await frame.locator("#connection").filter(has_text="等待官方网页登录").wait_for()
-            await frame.locator("[data-notify='9']").wait_for()
+            await frame.locator("[data-notify='9'][data-category='bnet']").wait_for()
             assert await frame.locator("#friends img").count() == 0
-            assert not await frame.locator("[data-notify='9']").is_checked()
+            assert not await frame.locator("[data-notify='9'][data-category='bnet']").is_checked()
             assert await frame.locator("#send").count() == 0
             # Edge can report the iframe DOM visible before its first composite.
             await page.frames[1].evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
@@ -166,7 +166,7 @@ async def main():
             await page.set_viewport_size({"width": 1440, "height": 1050})
             await frame.locator("#search").fill("Other")
             await asyncio.sleep(0.5)
-            assert await frame.locator("[data-notify]").count() == 1
+            assert await frame.locator("[data-notify]").count() == 2
             await frame.locator("#search").fill("")
             await asyncio.sleep(0.5)
             await frame.locator("#export-login").click()
@@ -187,10 +187,22 @@ async def main():
             await frame.locator("#connection").filter(has_text="已连接").wait_for()
             assert await frame.locator("#request-download").get_attribute("href") is None
             assert not await frame.locator("#login-result").input_value()
-            await frame.locator("[data-notify='9']").check()
+            await frame.locator("[data-notify='9'][data-category='bnet']").check()
             await frame.locator("#notice").filter(has_text="已保存").wait_for()
             await frame.locator("#reload").click()
-            assert await frame.locator("[data-notify='9']").is_checked()
+            assert await frame.locator("[data-notify='9'][data-category='bnet']").is_checked()
+            assert not await frame.locator("[data-notify='9'][data-category='game']").is_checked()
+            await frame.locator("[data-notify='9'][data-category='game']").check()
+            await frame.locator("#notice").filter(has_text="已保存：游戏").wait_for()
+            assert instance.store.notify_friends("2", "game") == ["9"]
+            await frame.locator("[data-notify='9'][data-category='bnet']").uncheck()
+            await frame.locator("#notice").filter(has_text="已取消：战网").wait_for()
+            assert instance.store.notify_friends("2", "bnet") == []
+            assert instance.store.notify_friends("2", "game") == ["9"]
+            await frame.locator("[data-notify='9'][data-category='game']").uncheck()
+            await frame.locator("#notice").filter(has_text="已取消：游戏").wait_for()
+            await frame.locator("[data-notify='9'][data-category='bnet']").check()
+            await frame.locator("#notice").filter(has_text="已保存：战网").wait_for()
             assert instance.store.notify_friends("2") == ["9"]
             await frame.locator("#backup-panel summary").first.click()
             await frame.locator("#export-password").fill("password123")
@@ -230,7 +242,7 @@ async def main():
                     break
                 await asyncio.sleep(0.05)
             assert calls.count("friends") > before, "60-second automatic refresh did not run"
-            await frame.locator("[data-notify='9']").uncheck()
+            await frame.locator("[data-notify='9'][data-category='bnet']").uncheck()
             await frame.locator("#notice").filter(has_text="已取消").wait_for()
             assert instance.store.notify_friends("2") == []
             await page.frames[1].evaluate("scrollTo(0, 0)")

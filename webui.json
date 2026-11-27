@@ -29,7 +29,8 @@
       }},
       "notify_friend": {"api": "bnet_notify_friend", "parameters": {
         "peer": {"type": "string", "required": true, "max_length": 20},
-        "enabled": {"type": "boolean", "required": true}
+        "enabled": {"type": "boolean", "required": true},
+        "category": {"type": "string", "max_length": 4}
       }},
       "refresh": {"api": "bnet_refresh"},
       "presence": {"api": "bnet_presence", "parameters": {
