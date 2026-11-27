@@ -156,6 +156,8 @@ class BattleNetPlugin(MaiBotPlugin):
 
     async def _event(self, kind: str, item: dict):
         if kind == "state":
+            self.ctx.logger.info("战网连接状态：%s%s", item["state"],
+                "；" + item["last_error"] if item.get("last_error") else "")
             self.event_log.append({"time": time.time(), "event": item["state"], "error": item.get("last_error", "")})
             del self.event_log[:-100]
             if item["state"] == "正在连接":
@@ -163,6 +165,10 @@ class BattleNetPlugin(MaiBotPlugin):
             if item.get("ready"):
                 self.credential_notified = False
                 self.store.save_setting("resume_connection", True)
+        elif kind == "diagnostic":
+            self.ctx.logger.warning("战网诊断：%s", item["message"])
+            self.event_log.append({"time": time.time(), "event": item["message"], "error": ""})
+            del self.event_log[:-100]
         elif kind == "credential_invalid":
             if not self.credential_notified:
                 self.credential_notified = True
@@ -250,6 +256,13 @@ class BattleNetPlugin(MaiBotPlugin):
         self.store.save_setting("resume_connection", True)
         await self.require_client().start()
         return {"success": True, "message": "正在连接，请稍后刷新状态；需要网页登录时下载本次登录请求"}
+
+    @API("bnet_relogin", description="跳过保存凭证并重新发起官方网页登录；保留原凭证直到新登录成功")
+    async def web_relogin(self):
+        client = self.require_client()
+        self.store.save_setting("resume_connection", True)
+        await client.start(fresh_login=True)
+        return {"success": True, "message": "正在重新发起官方网页登录，收到请求后即可生成 JSON；原凭证保留"}
 
     @API("bnet_disconnect", description="断开连接，保留登录凭证")
     async def web_disconnect(self):

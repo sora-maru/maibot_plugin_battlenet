@@ -47,6 +47,9 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_helper_login_saves_ticket_then_restores_after_store_reopen(self):
         await self.session_over_local_stream("helper-reload")
 
+    async def test_stalled_saved_auth_automatically_generates_fresh_web_login(self):
+        await self.session_over_local_stream("stalled")
+
     async def session_over_local_stream(self, mode):
         errors = []
         requests = []
@@ -78,8 +81,10 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(fields.string(12), "test-saved-ticket")
                             status = 3  # Cached-ticket Logon is unsupported.
                         elif frame.method == 1 and mode != "direct":
-                            expected = "test-saved-ticket" if mode in ("challenge", "rejected", "network") else ""
+                            expected = "test-saved-ticket" if mode in ("challenge", "rejected", "network", "stalled") else ""
                             if mode == "rejected" and number > 1:
+                                expected = ""
+                            if mode == "stalled" and number > 1:
                                 expected = ""
                             if mode == "helper-reload" and number > 1:
                                 expected = "ST-test-only"
@@ -92,6 +97,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                         elif frame.method == 7 and mode == "network":
                             writer.close()
                             return
+                        elif frame.method == 7 and mode == "stalled":
+                            pass  # ACK the RPC, but never send LogonComplete.
                         else:
                             if frame.method == 7:
                                 self.assertEqual(fields.string(1), "ST-test-only" if mode == "helper-reload" else "test-saved-ticket")
@@ -130,6 +137,20 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         client = BnetClient(self.store, event=event)
         try:
             with patch("bnet.rpc.asyncio.open_connection", local_open):
+                if mode == "stalled":
+                    with patch("bnet.client.RESTORE_TIMEOUT", 0.08):
+                        await client.start()
+                        async with asyncio.timeout(3):
+                            while not client.attempt:
+                                await asyncio.sleep(0.01)
+                        self.assertTrue(client.login_request()["request_id"])
+                        self.assertEqual(self.store.ticket(), "test-saved-ticket")
+                        self.assertFalse(client._credential_invalid)
+                        self.assertEqual(events.count("credential_invalid"), 0)
+                        self.assertIn("恢复认证", client.last_error)
+                        self.assertEqual(len(connections), 2)
+                        self.assertFalse(errors, errors)
+                        return
                 if mode in ("rejected", "network"):
                     with self.assertRaises(RpcError if mode == "rejected" else ConnectionError):
                         await asyncio.wait_for(client._connect(), 3)

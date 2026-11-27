@@ -10,6 +10,7 @@ from .wire import Frame
 
 HOST = "cn.actual.battlenet.com.cn"
 PORT = 1119
+CLOSE_TIMEOUT = 1.0
 
 
 class RpcError(RuntimeError):
@@ -27,6 +28,7 @@ class Rpc:
         self.notifications: asyncio.Queue[Frame | None] = asyncio.Queue(maxsize=2048)
         self.token = 0
         self.lock = asyncio.Lock()
+        self.close_lock = asyncio.Lock()
         self.closed = asyncio.Event()
         self.error = ""
 
@@ -85,12 +87,27 @@ class Rpc:
             self.notifications.put_nowait(None)
 
     async def close(self) -> None:
-        if self.writer:
-            self.writer.close()
-            with contextlib.suppress(Exception):
-                await self.writer.wait_closed()
-        if self.task:
-            self.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self.task
-        self.closed.set()
+        # A TLS peer may never acknowledge close_notify. Release callers before
+        # waiting for transport shutdown, and never hold controls indefinitely.
+        async with self.close_lock:
+            self.closed.set()
+            for future in self.pending.values():
+                if not future.done():
+                    future.set_exception(ConnectionError("战网连接已关闭"))
+            self.pending.clear()
+            task, self.task = self.task, None
+            if task and task is not asyncio.current_task():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            writer, self.writer = self.writer, None
+            if writer:
+                try:
+                    writer.close()
+                    async with asyncio.timeout(CLOSE_TIMEOUT):
+                        await writer.wait_closed()
+                except Exception:
+                    writer.transport.abort()
+                except asyncio.CancelledError:
+                    writer.transport.abort()
+                    raise

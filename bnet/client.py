@@ -21,6 +21,11 @@ AUTH_LISTENER = 1898188341
 SESSION_LISTENER = (-1129897675) & 0xFFFFFFFF
 FRIEND_LISTENERS = {(-608167287) & 0xFFFFFFFF, (-210949572) & 0xFFFFFFFF}
 PRESENCE_LISTENERS = {(-193816823) & 0xFFFFFFFF, (-306236853) & 0xFFFFFFFF}
+RESTORE_TIMEOUT = 30
+
+
+class RestoreTimeout(TimeoutError):
+    """Saved authentication stalled; retry with a fresh official challenge."""
 
 
 def presence_query(peer: str) -> bytes:
@@ -63,6 +68,8 @@ class BnetClient:
         self._ticket_verification_started = False
         self.restore_task = None
         self._restore_failure = None
+        self._fresh_login = False
+        self.control_lock = asyncio.Lock()
 
     @property
     def ready(self) -> bool:
@@ -91,11 +98,17 @@ class BnetClient:
         self.state = state
         await self.emit("state", self.status())
 
-    async def start(self) -> None:
-        await self.stop()
-        self.runner = asyncio.create_task(self._run(), name="bnet-session")
+    async def start(self, *, fresh_login: bool = False) -> None:
+        async with self.control_lock:
+            await self._stop()
+            self._fresh_login = fresh_login
+            self.runner = asyncio.create_task(self._run(), name="bnet-session")
 
     async def stop(self) -> None:
+        async with self.control_lock:
+            await self._stop()
+
+    async def _stop(self) -> None:
         if self.runner and self.runner is not asyncio.current_task():
             self.runner.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -105,13 +118,14 @@ class BnetClient:
         await self.set_state("未连接")
 
     async def logout(self) -> None:
-        await self.stop()
-        self.store.clear_ticket()
-        self.store.save_setting("credential_rejected", False)
-        self._credential_invalid = False
-        self.owner, self.battle_tag = "", ""
-        self.friends.clear()
-        await self.set_state("已退出")
+        async with self.control_lock:
+            await self._stop()
+            self.store.clear_ticket()
+            self.store.save_setting("credential_rejected", False)
+            self._credential_invalid = False
+            self.owner, self.battle_tag = "", ""
+            self.friends.clear()
+            await self.set_state("已退出")
 
     async def _cleanup(self) -> None:
         self.ready_event.clear()
@@ -166,9 +180,16 @@ class BnetClient:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.last_error = str(exc) if isinstance(exc, RpcError) else type(exc).__name__
+                phase = self.state
+                self.last_error = (str(exc) if isinstance(exc, RpcError) else
+                    "恢复认证在 30 秒内未完成，已保留凭证并改为官方网页登录" if isinstance(exc, RestoreTimeout)
+                    else f"{phase}：{type(exc).__name__}")
                 state = "需要重新登录" if self._needs_login else "连接失败，等待重试"
                 await self._cleanup()
+                if isinstance(exc, RestoreTimeout):
+                    self._fresh_login = True
+                    await self.set_state("恢复认证超时，正在重新发起网页登录")
+                    continue
                 await self.set_state(state)
                 if self._needs_login:
                     return
@@ -182,7 +203,6 @@ class BnetClient:
         self.login_event.clear()
         self.session_event.clear()
         self.ready_event.clear()
-        self.last_error = ""
         self._using_saved_ticket = False
         self._restore_ticket = ""
         self._ticket_verification_started = False
@@ -196,7 +216,7 @@ class BnetClient:
         await self.set_state("正在连接")
         await self._open_rpc()
         try:
-            ticket = "" if self._credential_invalid else self.store.ticket()
+            ticket = "" if self._fresh_login or self._credential_invalid else self.store.ticket()
         except Exception:
             self.last_error = "已保存的凭据无法解密，请重新登录"
             ticket = ""
@@ -206,36 +226,14 @@ class BnetClient:
         if ticket:
             self._using_saved_ticket = True
             self._restore_ticket = ticket
-        await self.set_state("正在认证")
         try:
-            await self.rpc.call(AUTH, 1, profile + (text(12, ticket) if ticket else b""))
-        except RpcError:
-            if not ticket:
-                raise
-            # Athena falls back from cached-web-credentials Logon to a normal
-            # Logon followed by VerifyWebCredentials (AUTH 7), using the same ST.
-            # Failure of the first form does not establish ticket expiry.
-            self._ticket_verification_started = True
-            if self.restore_task:
-                self.restore_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await self.restore_task
-                self.restore_task = None
-            await self._close_rpc()
-            self.login_event.clear()
-            self._auth_error = 0
-            self._restore_failure = None
-            await self.set_state("正在使用保存的登录凭证恢复认证")
-            await self._open_rpc()
-            await self.rpc.call(AUTH, 1, profile)
-            await self._verify_saved_ticket()
-        try:
-            await asyncio.wait_for(self.login_event.wait(), 300)
+            async with asyncio.timeout(RESTORE_TIMEOUT if ticket else 330):
+                await self._authenticate(profile, ticket)
         except asyncio.TimeoutError:
             self._needs_login = not bool(ticket)
+            if ticket:
+                raise RestoreTimeout from None
             raise
-        if self._restore_failure:
-            raise self._restore_failure
         if self._auth_error:
             self._needs_login = True
             if ticket and self._auth_error != 0xFFFFFFFF:
@@ -261,9 +259,39 @@ class BnetClient:
         await self.refresh()
         self.ready_event.set()
         self._credential_invalid = False
+        self._fresh_login = False
+        self.last_error = ""
         self.store.save_setting("credential_rejected", False)
         self._restore_ticket = ""
         await self.set_state("已连接")
+
+    async def _authenticate(self, profile: bytes, ticket: str) -> None:
+        await self.set_state("正在认证")
+        try:
+            await self.rpc.call(AUTH, 1, profile + (text(12, ticket) if ticket else b""))
+        except RpcError:
+            if not ticket:
+                raise
+            # Athena falls back from cached-web-credentials Logon to a normal
+            # Logon followed by VerifyWebCredentials (AUTH 7), using the same ST.
+            # Failure of the first form does not establish ticket expiry.
+            self._ticket_verification_started = True
+            if self.restore_task:
+                self.restore_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self.restore_task
+                self.restore_task = None
+            await self._close_rpc()
+            self.login_event.clear()
+            self._auth_error = 0
+            self._restore_failure = None
+            await self.set_state("正在使用保存的登录凭证恢复认证")
+            await self._open_rpc()
+            await self.rpc.call(AUTH, 1, profile)
+            await self._verify_saved_ticket()
+        await self.login_event.wait()
+        if self._restore_failure:
+            raise self._restore_failure
 
     async def _dispatch(self) -> None:
         while True:
@@ -276,6 +304,7 @@ class BnetClient:
                 await self._notification(frame)
             except Exception as exc:
                 self.last_error = "通知解析失败：" + type(exc).__name__
+                await self.emit("diagnostic", {"message": self.last_error})
 
     async def _notification(self, frame) -> None:
         data = Message(frame.body)

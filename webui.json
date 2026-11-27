@@ -13,6 +13,7 @@
     },
     "actions": {
       "connect": {"api": "bnet_connect"},
+      "relogin": {"api": "bnet_relogin"},
       "disconnect": {"api": "bnet_disconnect"},
       "logout": {"api": "bnet_logout"},
       "login_request": {"api": "bnet_login_request"},
