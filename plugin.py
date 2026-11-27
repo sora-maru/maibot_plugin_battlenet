@@ -12,6 +12,27 @@ from maibot_sdk import API, Command, Field, MaiBotPlugin, PluginConfigBase, Tool
 from maibot_sdk.types import ToolParameterInfo
 from pydantic import field_validator
 
+COMMAND_HELP = """战网全部命令（均可在前面加 /）：
+战网 / 战网 状态 — 查看连接状态、账号和好友数量
+战网 好友 — 查看带序号的好友、在线及游戏状态
+战网 全部命令 — 显示本命令列表
+
+以下命令仅限插件配置中的“管理员 QQ”：
+战网 连接 — 使用保存凭证连接，或发起官方登录
+战网 断开 — 断开连接，保留登录凭证
+战网 会话 — 查看当前 MaiBot 会话 ID
+战网 推送 游戏 开启 1 — 开启该好友的游戏上下线通知
+战网 推送 游戏 关闭 1 — 关闭该好友的游戏上下线通知
+战网 推送 战网 开启 1 — 开启该好友的战网上下线通知
+战网 推送 战网 关闭 1 — 关闭该好友的战网上下线通知
+战网 推送 全部 开启 1 — 开启该好友的两类通知
+战网 推送 全部 关闭 1 — 关闭该好友的两类通知
+
+“打开”与“开启”等效；1 可换成好友序号或完整 BattleTag（昵称#编号）。
+使用序号前先在当前会话发送“战网 好友”，序号 30 分钟有效；插件重载后需重新查询。
+推送仍需配置对应通知接收白名单和上下线开关，命令与 WebUI 选择同步。
+公开命令受查询黑名单限制。登录请求、导入/导出凭证和退出账号请在 WebUI 操作。"""
+
 if __package__:
     from .bnet.backup import export_credentials, import_credentials
     from .bnet.client import BnetClient
@@ -372,7 +393,7 @@ class BattleNetPlugin(MaiBotPlugin):
             raise ValueError("未找到唯一好友，请使用完整 BattleTag（昵称#编号），或先查询名单后使用序号。")
         return matches[0]
 
-    @Command("battlenet_control", pattern=r"^/?战网(?:\s+(?P<operation>状态|连接|断开|好友|会话)|\s+(?P<push_operation>推送)\s+(?P<category>游戏|战网|全部)\s+(?P<switch>开启|打开|关闭)\s+(?P<friend_selector>\S[^\r\n]{0,119}?))?\s*$")
+    @Command("battlenet_control", pattern=r"^/?战网(?:\s+(?P<operation>状态|连接|断开|好友|会话|全部命令)|\s+(?P<push_operation>推送)\s+(?P<category>游戏|战网|全部)\s+(?P<switch>开启|打开|关闭)\s+(?P<friend_selector>\S[^\r\n]{0,119}?))?\s*$")
     async def command_control(self, operation: str = "状态", stream_id: str = "", user_id: str = "",
                               platform: str = "", group_id: str = "", matched_groups: dict | None = None,
                               category: str = "", switch: str = "", friend_selector: str = "", **kwargs):
@@ -380,11 +401,13 @@ class BattleNetPlugin(MaiBotPlugin):
         operation = groups.get("push_operation") or groups.get("operation") or operation or "状态"
         context = (platform, stream_id, user_id, group_id)
         try:
-            if operation in ("状态", "好友"):
+            if operation in ("状态", "好友", "全部命令"):
                 self._query_access(platform, user_id, group_id)
             elif f"{platform}:{user_id}" not in self.config.access.admin_ids:
                 raise ValueError("当前账号未配置为战网插件管理员。")
-            if operation == "推送":
+            if operation == "全部命令":
+                reply = COMMAND_HELP
+            elif operation == "推送":
                 category = groups.get("category") or category
                 switch = groups.get("switch") or switch
                 selector = (groups.get("friend_selector") or friend_selector).strip()

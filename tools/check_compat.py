@@ -98,6 +98,7 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
              ("/战网 断开", "战网已断开。"),
              ("/战网 好友", "战网好友（1 位）：\n1. Friend#9 · 在线"),
              ("/战网 会话", "当前会话 ID：session-test"),
+             ("/战网 全部命令", plugin.COMMAND_HELP),
              ("/战网 推送 游戏 开启 1", "已开启 Friend#9 的游戏状态推送。接收目标和上下线类型仍按插件通知配置生效。"),
              ("/战网 推送 游戏 关闭 Friend#9", "已关闭 Friend#9 的游戏状态推送。"),
              ("/战网 推送 战网 打开 Friend#9", "已开启 Friend#9 的战网状态推送。接收目标和上下线类型仍按插件通知配置生效。"),
@@ -125,9 +126,13 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
     assert matcher(registry, "战网 推送 游戏 开启") is None
     assert matcher(registry, "战网 推送 未知 开启 1") is None
     assert matcher(registry, "战网 推送 游戏 开启 1\n战网 推送 全部 关闭 1") is None
+    assert matcher(registry, "战网 全部命令 多余参数") is None
+    instance.set_plugin_config({**config, "access": {**config["access"], "query_blacklist": ["qq:999"]}})
+    blocked_help = await instance.command_control(platform="qq", user_id="999", operation="全部命令", stream_id="session-test")
+    assert "黑名单" in blocked_help[1]
     instance.store.close()
     folder.cleanup()
-    print("PASS Host 1.4.8 command matcher → nested RPC args → Runner: 20 slash/unslashed commands, public queries, admin controls and categorized push switches")
+    print("PASS Host 1.4.8 command matcher → nested RPC args → Runner: 22 slash/unslashed commands, public help with blacklist, admin controls and categorized push switches")
 
 
 def main():
@@ -149,7 +154,7 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.2.3"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.2.4"
     assert manifest.plugin_type == "game"
     assert manifest.display.icon.type == "local"
     assert (ROOT / manifest.display.icon.value).is_file()

@@ -1,4 +1,4 @@
-# 0.2.3 验证记录
+# 0.2.4 验证记录
 
 日期：2026-11-27。本地实验版，未部署到用户 MaiBot，也未读取用户真实账号票据。
 
@@ -13,10 +13,10 @@
 - 实际 `on_load` / `on_unload` 与 SDK 配置回归，模拟上下文及网络启动。验证旧配置 `auto_connect=false` 但有票据时恢复、重载保留账号/好友/勾选/密钥、主动断开后下次加载保持断开。
 - 控制接口回归覆盖连接、断开、退出账号、重新网页登录及并发断开；TLS 对端不完成 `wait_closed()` 时，关闭流程仍在 1 秒内释放 RPC、取消 reader task 并 abort 底层 transport，不再让 Host API 无限等待。保存凭证恢复超过 30 秒时自动切换到网页登录，同时保留旧凭证。
 - 执行 Host 实际 manifest / WebUI 模型和文件加载器、Runner 注册方法、协议模型及条目，**15 个组件**注册通过：13 个私有 API、好友查询工具和命令，无 MESSAGE_GATEWAY。
-- 执行未修改的 Host matcher、命令闭包和 Runner 调用入口，验证 **20 种带 / 和不带 / 的命令**、公开查询、管理员控制、类别推送命令、无效类别及换行输入拒绝。上下文、RPC 和战网响应模拟。
+- 执行未修改的 Host matcher、命令闭包和 Runner 调用入口，验证 **22 种带 / 和不带 / 的命令**、公开查询与“全部命令”帮助、帮助黑名单限制、管理员控制、类别推送命令、无效类别及换行输入拒绝。上下文、RPC 和战网响应模拟。
 - 真实 SDK `ChatCapability` / `SendCapability` 验证 QQ 私聊、群聊参数及发送回执检查，Host 传输响应模拟。
 - 实际 Host PluginLoader 隔离导入：两种目录名、四次加载/卸载、重载清理、已有无关全局 `bnet` 模块不冲突。没有把插件目录加入 `sys.path`，未进行网络登录。
-- Edge / Playwright 使用真实 Host WebUI SDK、CSP 与 `allow-scripts allow-forms` sandbox，调用真实插件 API，父页面桥接和战网数据模拟。桌面/手机验证三步登录、文件导入、请求清理、搜索/HTML 转义、两个类别独立勾选保存/取消、备份导出/错误密码/成功导入、每分钟刷新回调。**25 次串行 bridge 调用**，无脚本异常，检查截图。
+- 0.2.3 Edge / Playwright 使用真实 Host WebUI SDK、CSP 与 `allow-scripts allow-forms` sandbox，调用真实插件 API，父页面桥接和战网数据模拟。桌面/手机验证三步登录、文件导入、请求清理、搜索/HTML 转义、两个类别独立勾选保存/取消、备份导出/错误密码/成功导入、每分钟刷新回调。**25 次串行 bridge 调用**，无脚本异常，检查截图。0.2.4 仅增加聊天帮助及页面版本，沿用这份浏览器记录。
 - 在加入 `allow-downloads` 的 sandbox 重做操作，验证请求和备份实际下载、文件名与内容。可选宿主补丁通过 Host 1.4.8 `git apply --check`，未应用到用户宿主。
 - `ruff check --select F`、`git diff --check` 通过。包从干净 Git 提交构建，核对成员、逐文件字节、CRC，并生成 SHA-256。
 
