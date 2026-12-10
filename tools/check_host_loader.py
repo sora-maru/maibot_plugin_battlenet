@@ -9,12 +9,14 @@ import argparse
 import ast
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import types
 from pathlib import Path
 
@@ -50,8 +52,10 @@ def child(host, sdk):
     # its unchanged models separately. Keep loader and contract methods intact.
     loader = module.PluginLoader.__new__(module.PluginLoader)
     loader._compat_hook_installed = True
-    manifest = types.SimpleNamespace(version="0.2.5", plugin_type="game", capabilities=["send.text", "chat.open_session"],
-                                     plugin_dependency_ids=[])
+    host_version = tomllib.loads((host / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+    raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
+    manifest = types.SimpleNamespace(version=raw_manifest["version"], plugin_type=raw_manifest["plugin_type"],
+                                     capabilities=list(raw_manifest["capabilities"]), plugin_dependency_ids=[])
     with tempfile.TemporaryDirectory() as folder:
         temporary = Path(folder)
         parent = temporary / "plugins"
@@ -78,7 +82,7 @@ def child(host, sdk):
                     removed = loader.purge_plugin_modules("local.battlenet", str(directory))
                     assert "_maibot_plugin_local_battlenet.bnet.client" in removed
                     assert sys.modules["bnet"] is unrelated
-            print("PASS unchanged Host 1.4.8 loader: isolated import, 2 directory names, 4 load/unload cycles, reload purge, no global bnet collision")
+            print(f"PASS unchanged Host {host_version} loader: isolated import, 2 directory names, 4 load/unload cycles, reload purge, no global bnet collision")
         finally:
             os.chdir(previous_cwd)
 

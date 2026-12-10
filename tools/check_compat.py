@@ -55,7 +55,7 @@ def extracted_method(path, class_name, method_name, namespace):
     return ns[method_name]
 
 
-async def check_command_dispatch(host, plugin, command, entries, timeout):
+async def check_command_dispatch(host, host_version, plugin, command, entries, timeout):
     """Execute the tagged Host matcher, RPC argument builder and Runner call unchanged."""
     matcher = extracted_method(host / "src/plugin_runtime/host/component_registry.py",
         "ComponentRegistry", "find_command_by_text",
@@ -139,7 +139,7 @@ async def check_command_dispatch(host, plugin, command, entries, timeout):
     assert "黑名单" in blocked_help[1]
     instance.store.close()
     folder.cleanup()
-    print("PASS Host 1.4.8 command matcher → nested RPC args → Runner: 26 slash/unslashed commands, friend-of-friend queries, public help with blacklist, admin controls and categorized push switches")
+    print(f"PASS Host {host_version} command matcher → nested RPC args → Runner: 26 slash/unslashed commands, friend-of-friend queries, public help with blacklist, admin controls and categorized push switches")
 
 
 def main():
@@ -149,8 +149,8 @@ def main():
     parser.add_argument("--run-tests", action="store_true")
     args = parser.parse_args()
     host, sdk = args.host_root.resolve(), args.sdk_root.resolve()
-    assert tomllib.loads((host / "pyproject.toml").read_text("utf-8"))["project"]["version"] == "1.4.8"
-    assert tomllib.loads((sdk / "pyproject.toml").read_text("utf-8"))["project"]["version"] == "2.23.0"
+    host_version = tomllib.loads((host / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+    sdk_version = tomllib.loads((sdk / "pyproject.toml").read_text("utf-8"))["project"]["version"]
     sys.path[:0] = [str(ROOT), str(sdk)]
     plugin = load_as_host_plugin()
 
@@ -161,12 +161,21 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.2.5"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.2.6"
+    assert sys.modules["_maibot_plugin_local_battlenet.bnet"].__version__ == manifest.version
     assert manifest.plugin_type == "game"
     assert manifest.display.icon.type == "local"
     assert (ROOT / manifest.display.icon.value).is_file()
-    assert manifest.host_application.min_version == manifest.host_application.max_version == "1.4.8"
-    assert manifest.sdk.min_version == manifest.sdk.max_version == "2.23.0"
+    assert manifest.host_application.min_version == "1.4.8"
+    assert manifest.host_application.max_version == "1.4.10"
+    assert manifest.sdk.min_version == "2.23.0"
+    assert manifest.sdk.max_version == "2.24.0"
+    host_ok, host_msg = manifest_models.VersionComparator.is_in_range(
+        host_version, manifest.host_application.min_version, manifest.host_application.max_version)
+    assert host_ok, f"Host {host_version} out of range: {host_msg}"
+    sdk_ok, sdk_msg = manifest_models.VersionComparator.is_in_range(
+        sdk_version, manifest.sdk.min_version, manifest.sdk.max_version)
+    assert sdk_ok, f"SDK {sdk_version} out of range: {sdk_msg}"
     assert raw_manifest["dependencies"] == [{"type": "python_package", "name": "cryptography",
                                             "version_spec": ">=50.0.0,<51"}]
     schema = extracted(host / "src/plugin_runtime/webui_schema.py", "bnet_host_webui")
@@ -189,7 +198,7 @@ def main():
         method = getattr(instance, info["metadata"]["handler_name"])
         inspect.signature(method).bind(**examples.get(name, {}))
         binding.validate_args(examples.get(name, {}))
-    print(f"PASS Host 1.4.8 manifest/WebUI loader and SDK 2.23.0: {len(components)} components")
+    print(f"PASS Host {host_version} manifest/WebUI loader and SDK {sdk_version}: {len(components)} components")
 
     envelope = extracted(host / "src/plugin_runtime/protocol/envelope.py", "bnet_host_envelope",
         keep=lambda node: isinstance(node, (ast.Import, ast.ImportFrom)) and not (
@@ -250,7 +259,7 @@ def main():
     assert all(f'"{c}"' in registry for c in manifest.capabilities)
     print("PASS unchanged Host Runner registration conversion, protocol payload and component entries")
     assert command is not None
-    asyncio.run(check_command_dispatch(host, plugin, command, entries, timeout))
+    asyncio.run(check_command_dispatch(host, host_version, plugin, command, entries, timeout))
     # Verify notification calls against real SDK proxies, including capability
     # names and send receipts; the Host transport response is simulated.
     from maibot_sdk.capabilities.chat import ChatCapability
@@ -269,7 +278,7 @@ def main():
     assert calls[0] == ("chat.open_session", {"platform": "qq", "chat_type": "private", "user_id": "123",
         "group_id": "", "account_id": "", "scope": ""})
     assert calls[2][1]["group_id"] == "456" and calls[2][1]["chat_type"] == "group"
-    print("PASS SDK 2.23.0 private/group notification capability calls and send receipts")
+    print(f"PASS SDK {sdk_version} private/group notification capability calls and send receipts")
     if args.run_tests:
         result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover(str(ROOT / "tests")))
         if not result.wasSuccessful():

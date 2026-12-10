@@ -2,7 +2,7 @@
 
 查看好友、战网和游戏状态，查询指定好友的好友列表，并将选定好友的上下线通知推送到 QQ 私聊或群聊。WebUI 提供登录管理、好友筛选和加密凭证备份。
 
-当前版本：**0.2.5（实验版）**。支持 **MaiBot 1.4.8 / 插件 SDK 2.23.0**。不提供战网聊天或消息发送功能。
+当前版本：**0.2.6（实验版）**。支持 **MaiBot 1.4.8–1.4.10 / 插件 SDK 2.23.0–2.24.0**。不提供战网聊天或消息发送功能。
 
 ## 安装与更新
 
@@ -55,9 +55,9 @@ py -m venv .venv
 <details>
 <summary>JSON 下载被浏览器拦截时</summary>
 
-MaiBot 1.4.8 原版插件页面没有直接下载权限。可尝试右键保存链接或手机长按保存；仍被拦截时，用页面备用入口复制为 UTF-8 JSON 文件。导入支持直接选文件。
+MaiBot 1.4.8–1.4.10 原版插件页面没有直接下载权限。可尝试右键保存链接或手机长按保存；仍被拦截时，用页面备用入口复制为 UTF-8 JSON 文件。导入支持直接选文件。
 
-需要一键下载，可在 **MaiBot 1.4.8 源码目录**应用所附补丁，然后按宿主文档重建、部署 Dashboard：
+需要一键下载，可在 **MaiBot 1.4.10 源码目录**应用所附补丁，然后按宿主文档重建、部署 Dashboard：
 
 ```text
 git apply --check /path/to/plugin/tools/host-webui-downloads.patch
@@ -133,9 +133,9 @@ git apply /path/to/plugin/tools/host-webui-downloads.patch
 在已安装开发依赖的环境运行：
 
 ```text
-python tools/check_compat.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0 --run-tests
-python tools/check_host_loader.py --host-root /path/to/MaiBot-v1.4.8 --sdk-root /path/to/sdk-v2.23.0
+python tools/check_compat.py --host-root /path/to/MaiBot-v1.4.10 --sdk-root /path/to/sdk-v2.24.0 --run-tests
+python tools/check_host_loader.py --host-root /path/to/MaiBot-v1.4.10 --sdk-root /path/to/sdk-v2.24.0
 python tools/package_plugin.py
 ```
 
-打包脚本从干净的 Git 提交构建 ZIP 和 SHA-256，核对文件内容及 CRC；不包含 APK、反编译文件或账号凭据。官方参考：[MaiBot 1.4.8](https://github.com/Mai-with-u/MaiBot/tree/v1.4.8)、[SDK 2.23.0](https://github.com/Mai-with-u/maibot-plugin-sdk/tree/v2.23.0)。
+打包脚本从干净的 Git 提交构建 ZIP 和 SHA-256，核对文件内容及 CRC；不包含 APK、反编译文件或账号凭据。官方参考：[MaiBot 1.4.10](https://github.com/Mai-with-u/MaiBot/tree/v1.4.10)、[SDK 2.24.0](https://github.com/Mai-with-u/maibot-plugin-sdk/tree/v2.24.0)。

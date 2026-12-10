@@ -1,6 +1,12 @@
 diff --git a/dashboard/src/components/plugin-custom-page.tsx b/dashboard/src/components/plugin-custom-page.tsx
 --- a/dashboard/src/components/plugin-custom-page.tsx
 +++ b/dashboard/src/components/plugin-custom-page.tsx
-@@ -477,1 +477,1 @@
+@@ -503,7 +503,7 @@
+           <iframe
+             ref={frame}
+             title={page.title}
 -            sandbox="allow-scripts allow-forms"
 +            sandbox={pluginId === "local.battlenet" ? "allow-scripts allow-forms allow-downloads" : "allow-scripts allow-forms"}
+             referrerPolicy="no-referrer"
+             allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
+             srcDoc={source}
