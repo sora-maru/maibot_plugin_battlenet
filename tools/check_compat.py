@@ -161,13 +161,13 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.2.6"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.2.7"
     assert sys.modules["_maibot_plugin_local_battlenet.bnet"].__version__ == manifest.version
     assert manifest.plugin_type == "game"
     assert manifest.display.icon.type == "local"
     assert (ROOT / manifest.display.icon.value).is_file()
     assert manifest.host_application.min_version == "1.4.8"
-    assert manifest.host_application.max_version == "1.4.10"
+    assert manifest.host_application.max_version == "1.5.0"
     assert manifest.sdk.min_version == "2.23.0"
     assert manifest.sdk.max_version == "2.24.0"
     host_ok, host_msg = manifest_models.VersionComparator.is_in_range(
@@ -198,6 +198,13 @@ def main():
         method = getattr(instance, info["metadata"]["handler_name"])
         inspect.signature(method).bind(**examples.get(name, {}))
         binding.validate_args(examples.get(name, {}))
+    config_schema = instance.get_webui_config_schema(plugin_id=manifest.id, plugin_version=manifest.version)
+    assert config_schema["sections"]
+    for section in config_schema["sections"].values():
+        assert any("\u4e00" <= ch <= "\u9fff" for ch in section["title"])
+        for field in section["fields"].values():
+            assert any("\u4e00" <= ch <= "\u9fff" for ch in field["label"])
+            assert any("\u4e00" <= ch <= "\u9fff" for ch in field["description"])
     print(f"PASS Host {host_version} manifest/WebUI loader and SDK {sdk_version}: {len(components)} components")
 
     envelope = extracted(host / "src/plugin_runtime/protocol/envelope.py", "bnet_host_envelope",
@@ -270,6 +277,8 @@ def main():
         if name == "chat.open_session":
             return {"success": True, "stream": {"session_id": "notify-session"}}
         assert name == "send.text" and kwargs["return_details"] is True
+        if kwargs.get("text") == "好友状态提醒":
+            return {"sent": True, "message_id": "receipt", "post_delivery_errors": ["history_write_skipped"]}
         return {"sent": True, "message_id": "receipt"}
     context = types.SimpleNamespace(call_capability=capability)
     instance._ctx = types.SimpleNamespace(chat=ChatCapability(context), send=SendCapability(context))

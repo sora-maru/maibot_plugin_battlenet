@@ -2,8 +2,8 @@
 
 把你的国服战网好友搬进 MaiBot：随时在聊天或网页里查好友在线状态和正在玩什么游戏，好友上线、离线、进退游戏时自动通知到指定 QQ 私聊或群聊，还可以查看好友的好友列表，并支持加密备份登录凭证。
 
-- **当前版本**：`0.2.6`（实验版）
-- **适用环境**：MaiBot `1.4.8 – 1.4.10` / 插件 SDK `2.23.0 – 2.24.0`
+- **当前版本**：`0.2.7`（实验版）
+- **适用环境**：MaiBot `1.4.8 – 1.5.0` / 插件 SDK `2.23.0 – 2.24.0`
 - **注意**：仅支持查询和状态推送，**不支持**战网发消息或聊天。
 
 ---
@@ -12,8 +12,8 @@
 
 ### 安装步骤
 
-1. **放入插件**：在 MaiBot 网页端插件页直接上传本插件的 ZIP 安装包（MaiBot 1.4.10 支持 ZIP 覆盖更新）；或者手动解压到 `plugins/maibot_battlenet/`，确保 `_manifest.json` 直接位于该目录下。
-2. **安装依赖**：在 MaiBot 的 Python 环境中安装 `requirements.txt`（需要 `cryptography>=50.0.0,<51`，与 MaiBot 1.4.8–1.4.10 依赖兼容）。
+1. **放入插件**：在 MaiBot 网页端插件页直接上传本插件的 ZIP 安装包（MaiBot 1.4.10+ 支持 ZIP 覆盖更新）；或者手动解压到 `plugins/maibot_battlenet/`，确保 `_manifest.json` 直接位于该目录下。
+2. **安装依赖**：在 MaiBot 的 Python 环境中安装 `requirements.txt`（需要 `cryptography>=50.0.0,<51`，与 MaiBot 1.4.8–1.5.0 依赖兼容）。
 3. **打开管理页**：重新加载插件后，在 MaiBot WebUI 左侧栏打开 **战网管理**。
 
 > **网络要求**：运行 MaiBot 的设备需要能正常连接 `cn.actual.battlenet.com.cn:1119`，且系统时间正常。
@@ -146,11 +146,11 @@ py -m venv .venv
 <details>
 <summary>网页点击保存 JSON 被浏览器拦截怎么办？</summary>
 
-MaiBot `1.4.8 – 1.4.10` 原版出于安全限制，不允许插件页面直接触发一键下载。你可以：
+MaiBot `1.4.8 – 1.5.0` 原版出于安全限制，不允许插件页面直接触发一键下载。你可以：
 1. 在「保存」链接上**右键 → 链接另存为**（手机端长按链接保存）；
 2. 或者展开页面里的 **备用入口**，复制 JSON 内容保存成 UTF-8 编码的 `.json` 文件。导入时直接选文件即可，不受影响。
 
-如果你希望开启一键下载，可以在 **MaiBot 1.4.10 源码目录**应用附带的宿主补丁并重新构建 Dashboard：
+如果你希望开启一键下载，可以在 **MaiBot 1.4.10–1.5.0 源码目录**应用附带的宿主补丁并重新构建 Dashboard：
 
 ```text
 git apply --check /path/to/plugin/tools/host-webui-downloads.patch
@@ -173,14 +173,14 @@ git apply /path/to/plugin/tools/host-webui-downloads.patch
 <summary>协议说明、验证范围与开发者命令</summary>
 
 - 本插件参考 Athena APK 的可观察行为独立实现，使用非公开社交协议，来源和许可范围见 [PROTOCOL.md](PROTOCOL.md)。战网服务端策略变化可能影响后续兼容性。
-- 本地已完成 61 项单元测试、Host `1.4.8 – 1.4.10` / SDK `2.23.0 – 2.24.0` 契约与加载检查以及 WebUI 浏览器检查，详细记录和尚未真机联调的范围见 [VALIDATION.md](VALIDATION.md)。
-- 官方参考：[MaiBot v1.4.10](https://github.com/Mai-with-u/MaiBot/tree/v1.4.10)、[maibot-plugin-sdk v2.24.0](https://github.com/Mai-with-u/maibot-plugin-sdk/tree/v2.24.0)。
+- 本地已完成 61 项单元测试、Host `1.4.8 – 1.5.0` / SDK `2.23.0 – 2.24.0` 契约与加载检查以及 WebUI 浏览器检查，详细记录和尚未真机联调的范围见 [VALIDATION.md](VALIDATION.md)。
+- 官方参考：[MaiBot v1.5.0](https://github.com/Mai-with-u/MaiBot/tree/v1.5.0)、[maibot-plugin-sdk v2.24.0](https://github.com/Mai-with-u/maibot-plugin-sdk/tree/v2.24.0)。
 
 开发者本地回归与打包命令：
 
 ```text
-python tools/check_compat.py --host-root /path/to/MaiBot-v1.4.10 --sdk-root /path/to/sdk-v2.24.0 --run-tests
-python tools/check_host_loader.py --host-root /path/to/MaiBot-v1.4.10 --sdk-root /path/to/sdk-v2.24.0
+python tools/check_compat.py --host-root /path/to/MaiBot-v1.5.0 --sdk-root /path/to/sdk-v2.24.0 --run-tests
+python tools/check_host_loader.py --host-root /path/to/MaiBot-v1.5.0 --sdk-root /path/to/sdk-v2.24.0
 python tools/package_plugin.py
 ```
 
