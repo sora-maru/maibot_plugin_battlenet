@@ -55,7 +55,7 @@ def extracted_method(path, class_name, method_name, namespace):
     return ns[method_name]
 
 
-async def check_command_dispatch(host, host_version, plugin, command, entries, timeout):
+async def check_command_dispatch(host, host_version, plugin, command, hook, entries, timeout):
     """Execute the tagged Host matcher, RPC argument builder and Runner call unchanged."""
     matcher = extracted_method(host / "src/plugin_runtime/host/component_registry.py",
         "ComponentRegistry", "find_command_by_text",
@@ -95,6 +95,17 @@ async def check_command_dispatch(host, host_version, plugin, command, entries, t
         return types.SimpleNamespace(payload={"success": result[0], "result": result})
 
     executor = builder(types.SimpleNamespace(invoke_plugin=rpc), "local.battlenet", command.name, command.metadata)
+
+    async def dispatch(text, user_id, expected):
+        entry, groups = matcher(registry, text)
+        assert entry is command
+        message = types.SimpleNamespace(platform="qq", session_id="session-test", processed_plain_text=text,
+            message_info=types.SimpleNamespace(group_info=None, additional_config={},
+                user_info=types.SimpleNamespace(user_id=user_id)))
+        result = await executor(message=message, matched_groups=groups)
+        assert result == (True, expected, True), (text, user_id, result)
+        instance.ctx.send.text.assert_awaited_with(expected, "session-test")
+
     cases = [("/战网", "战网：已连接；账号：玩家#1234；好友：1"),
              ("/战网 状态", "战网：已连接；账号：玩家#1234；好友：1"),
              ("/战网 连接", "正在连接，请稍后刷新状态；需要网页登录时下载本次登录请求"),
@@ -108,38 +119,80 @@ async def check_command_dispatch(host, host_version, plugin, command, entries, t
              ("/战网 推送 游戏 关闭 Friend#9", "已关闭 Friend#9 的游戏状态推送。"),
              ("/战网 推送 战网 打开 Friend#9", "已开启 Friend#9 的战网状态推送。接收目标和上下线类型仍按插件通知配置生效。"),
              ("/战网 推送 全部 关闭 1", "已关闭 Friend#9 的全部状态推送。")]
-    cases += [(text.removeprefix("/"), expected) for text, expected in cases]
     for user_id in ("123", "unauthorized"):
         for text, expected in cases:
-            entry, groups = matcher(registry, text)
-            assert entry is command
-            if user_id != "123" and (text.removeprefix("/") in ("战网 连接", "战网 断开", "战网 会话")
-                                     or text.removeprefix("/").startswith("战网 推送 ")):
+            if user_id != "123" and (text in ("/战网 连接", "/战网 断开", "/战网 会话")
+                                     or text.startswith("/战网 推送 ")):
                 expected = "当前账号未配置为战网插件管理员。"
-            message = types.SimpleNamespace(platform="qq", session_id="session-test", processed_plain_text=text,
-                message_info=types.SimpleNamespace(group_info=None, additional_config={},
-                    user_info=types.SimpleNamespace(user_id=user_id)))
-            result = await executor(message=message, matched_groups=groups)
-            assert result == (True, expected, True), (text, user_id, result)
-            instance.ctx.send.text.assert_awaited_with(expected, "session-test")
-    assert instance.client.start.await_count == instance.client.stop.await_count == 2
-    assert instance.client.status.call_count == 8
+            await dispatch(text, user_id, expected)
+    assert instance.client.start.await_count == instance.client.stop.await_count == 1
+    assert instance.client.status.call_count == 4
+    for text in ("战网", "战网 状态", "战网 好友", "战网 今天维护吗", "战网 怎么登", "//战网 状态"):
+        assert matcher(registry, text) is None, text
+    for text in ("/战网\n断开", "/战网 推送 游戏 开启\r\n1", "/战网 好友的好友\r1", "\n/战网 状态", "/战网 状态\n"):
+        assert matcher(registry, text) is None, repr(text)
     assert matcher(registry, "/战网 不存在") is None
     assert matcher(registry, "/战网 好友 多余参数") is None
-    assert matcher(registry, "战网 好友 多余参数") is None
     assert matcher(registry, "帮我看看战网 好友") is None
-    assert matcher(registry, "战网 推送 游戏 开启") is None
-    assert matcher(registry, "战网 推送 未知 开启 1") is None
-    assert matcher(registry, "战网 推送 游戏 开启 1\n战网 推送 全部 关闭 1") is None
-    assert matcher(registry, "战网 全部命令 多余参数") is None
-    assert matcher(registry, "战网 好友的好友") is None
-    assert matcher(registry, "战网 好友的好友 1\n战网 状态") is None
+    assert matcher(registry, "/战网 推送 游戏 开启") is None
+    assert matcher(registry, "/战网 推送 未知 开启 1") is None
+    assert matcher(registry, "/战网 推送 游戏 开启 1\n战网 推送 全部 关闭 1") is None
+    assert matcher(registry, "/战网 全部命令 多余参数") is None
+    assert matcher(registry, "/战网 好友的好友") is None
+    assert matcher(registry, "/战网 好友的好友 1\n战网 状态") is None
+
+    rewrite = getattr(instance, hook.metadata["handler_name"])
+
+    async def invoke_hook(message):
+        return await invoke(types.SimpleNamespace(), rewrite, hook_name=hook.hook, message=message)
+
+    bot_at = {"type": "at", "data": {"target_user_id": "42", "target_user_nickname": "bot"}}
+    other_at = {"type": "at", "data": {"target_user_id": "43", "target_user_nickname": "其他群友"}}
+    expected_replies = dict(cases)
+    for text, normalized in (("@bot 战网 状态", "/战网 状态"), ("@bot /战网 状态", "/战网 状态"),
+                             ("@bot @bot 战网 好友", "/战网 好友")):
+        assert matcher(registry, text) is None
+        for fields in ({"raw_message": [bot_at] * text.count("@bot")}, {"is_mentioned": True}):
+            message = {"account_id": "42", "processed_plain_text": text, **fields}
+            result = await invoke_hook(message)
+            assert result["action"] == "continue"
+            rewritten = result["modified_kwargs"]["message"]["processed_plain_text"]
+            assert rewritten == normalized
+            await dispatch(rewritten, "123", expected_replies[normalized])
+
+    async def assert_ignored(text, **fields):
+        message = {"account_id": "42", "processed_plain_text": text, **fields}
+        assert await invoke_hook(message) == {"action": "continue"}, repr(text)
+        assert matcher(registry, text) is None, text
+
+    await assert_ignored("@其他群友 战网 状态", raw_message=[other_at], is_at=True)
+    await assert_ignored("@其他群友 战网 状态", is_at=False, is_mentioned=False)
+    await assert_ignored("@其他群友 @bot 战网 状态", raw_message=[other_at, bot_at], is_mentioned=True)
+    mixed = [bot_at, other_at, {"type": "text", "data": " 战网 状态"}]
+    await assert_ignored("@bot @其他群友 战网 状态", raw_message=mixed, is_at=True)
+    await assert_ignored("@bot 战网 状态", raw_message=mixed, is_at=True)
+    selector = {"type": "text", "data": " 战网 好友的好友 "}
+    for target in (other_at, {"type": "at"}):
+        await assert_ignored("@bot 战网 好友的好友 @其他群友", raw_message=[bot_at, selector, target], is_at=True)
+    for text in ("@bot\n战网 状态", "@bot \n战网 状态", "@bot 战网\n断开", "@bot /\r\n战网 状态", "@bot 战网 状态\n"):
+        await assert_ignored(text, raw_message=[bot_at])
+        await assert_ignored(text, is_mentioned=True)
+    for separator in "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+        for body in (f"战网{separator}断开", f"战网 好友的好友 名{separator}字#1",
+                     f"战网 推送 游戏 开启 名{separator}字#1", f"战网 状态{separator}"):
+            await assert_ignored("/" + body)
+            await assert_ignored("@bot " + body, raw_message=[bot_at])
+            await assert_ignored("@bot " + body, is_mentioned=True)
+        await assert_ignored(f"@bot{separator}战网 状态", raw_message=[bot_at])
+        await assert_ignored(f"@bot{separator}战网 状态", is_mentioned=True)
     instance.set_plugin_config({**config, "access": {**config["access"], "query_blacklist": ["qq:999"]}})
     blocked_help = await instance.command_control(platform="qq", user_id="999", operation="全部命令", stream_id="session-test")
     assert "黑名单" in blocked_help[1]
     instance.store.close()
     folder.cleanup()
-    print(f"PASS Host {host_version} command matcher → nested RPC args → Runner: 26 slash/unslashed commands, friend-of-friend queries, public help with blacklist, admin controls and categorized push switches")
+    print(f"PASS Host {host_version} HookHandler → command matcher → Runner: 13 slash commands, "
+          "6 structured/plain mention cases with hook_name, 10 line separators and mixed mentions rejected, "
+          "no ordinary-chat interception, query blacklist and admin checks")
 
 
 def main():
@@ -161,7 +214,7 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.2.7"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.2.8"
     assert sys.modules["_maibot_plugin_local_battlenet.bnet"].__version__ == manifest.version
     assert manifest.plugin_type == "game"
     assert manifest.display.icon.type == "local"
@@ -186,6 +239,7 @@ def main():
     assert instance.config.access.query_blacklist == []
     assert instance.config.notifications.bnet_targets == instance.config.notifications.game_targets == []
     components = {item["name"]: item for item in instance.get_components()}
+    assert len(components) == 17
     assert all(item["type"] != "MESSAGE_GATEWAY" for item in components.values())
     assert "battlenet_send_text" not in components and "bnet_send" not in components
     examples = {"friends": {"query": "", "status": "all"}, "login_import": {"payload": "{}"},
@@ -247,26 +301,32 @@ def main():
         keep=lambda node: isinstance(node, (ast.Import, ast.ImportFrom)) and not (
             isinstance(node, ast.ImportFrom) and (node.level or (node.module or "").startswith("src.")))
         or isinstance(node, ast.ClassDef) and node.name in {
-            "ComponentTypes", "ComponentEntry", "CommandEntry", "ToolEntry", "MessageGatewayEntry"},
+            "ComponentTypes", "ComponentEntry", "CommandEntry", "ToolEntry", "HookHandlerEntry"},
         namespace={"normalize_component_timeout_ms": timeout.normalize_component_timeout_ms,
                    "normalize_tool_description": tooling.normalize_tool_description,
                    "ComponentChatScope": envelope.ComponentDeclaration.model_fields["chat_scope"].annotation})
     command = None
+    hook = None
     for component in payload.components:
         if component.component_type == "API":
             continue  # private APIs dispatch through Runner, not the business registry
         cls = getattr(entries, {"COMMAND": "CommandEntry", "TOOL": "ToolEntry",
-                               "MESSAGE_GATEWAY": "MessageGatewayEntry"}[component.component_type])
+                               "HOOK_HANDLER": "HookHandlerEntry"}[component.component_type])
         item = cls(component.name, component.component_type, component.plugin_id, component.metadata,
                    component.chat_scope, component.allowed_session)
         assert item.full_name.startswith(manifest.id + ".")
         if component.component_type == "COMMAND":
             command = item
+            assert not command.aliases
+        if component.component_type == "HOOK_HANDLER":
+            hook = item
+            assert hook.name == "battlenet_at_command_rewrite"
+            assert hook.hook == "chat.receive.after_process" and hook.mode == "blocking"
     registry = (host / "src/plugin_runtime/capabilities/registry.py").read_text("utf-8")
     assert all(f'"{c}"' in registry for c in manifest.capabilities)
     print("PASS unchanged Host Runner registration conversion, protocol payload and component entries")
-    assert command is not None
-    asyncio.run(check_command_dispatch(host, host_version, plugin, command, entries, timeout))
+    assert command is not None and hook is not None
+    asyncio.run(check_command_dispatch(host, host_version, plugin, command, hook, entries, timeout))
     # Verify notification calls against real SDK proxies, including capability
     # names and send receipts; the Host transport response is simulated.
     from maibot_sdk.capabilities.chat import ChatCapability

@@ -5,32 +5,45 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import time
 from collections.abc import Mapping
 
-from maibot_sdk import API, Command, Field, MaiBotPlugin, PluginConfigBase, Tool
-from maibot_sdk.types import ToolParameterInfo
+from maibot_sdk import API, Command, Field, HookHandler, MaiBotPlugin, PluginConfigBase, Tool
+from maibot_sdk.types import HookMode, ToolParameterInfo
 from pydantic import field_validator
 
-COMMAND_HELP = """战网全部命令（均可在前面加 /）：
-战网 / 战网 状态 — 查看连接状态、账号和好友数量
-战网 好友 — 查看带序号的好友、在线及游戏状态
-战网 好友的好友 1 — 查看指定好友的好友列表；1 可换成完整 BattleTag
-战网 全部命令 — 显示本命令列表
+HORIZONTAL_SPACE = " \t\u00a0\u3000"
+LINE_BREAKS = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+SELECTOR_PATTERN = rf"\S[^{LINE_BREAKS}]{{0,119}}?"
+COMMAND_BODY_PATTERN = (
+    rf"战网(?:[{HORIZONTAL_SPACE}]+(?P<operation>状态|连接|断开|好友|会话|全部命令)"
+    rf"|[{HORIZONTAL_SPACE}]+(?P<friends_operation>好友的好友)[{HORIZONTAL_SPACE}]+(?P<friends_selector>{SELECTOR_PATTERN})"
+    rf"|[{HORIZONTAL_SPACE}]+(?P<push_operation>推送)[{HORIZONTAL_SPACE}]+(?P<category>游戏|战网|全部)"
+    rf"[{HORIZONTAL_SPACE}]+(?P<switch>开启|打开|关闭)[{HORIZONTAL_SPACE}]+(?P<friend_selector>{SELECTOR_PATTERN}))?"
+)
+COMMAND_PATTERN = rf"^[{HORIZONTAL_SPACE}]*/{COMMAND_BODY_PATTERN}[{HORIZONTAL_SPACE}]*\Z"
+BARE_COMMAND_RE = re.compile(rf"^{COMMAND_BODY_PATTERN}\Z")
+
+COMMAND_HELP = """战网全部命令统一支持 /战网 ... 和 @机器人 战网 ... 两种触发方式：
+/战网 或 /战网 状态 — 查看连接状态、账号和好友数量
+/战网 好友 — 查看带序号的好友、在线及游戏状态
+/战网 好友的好友 1 — 查看指定好友的好友列表；1 可换成完整 BattleTag
+/战网 全部命令 — 显示本命令列表
 
 以下命令仅限插件配置中的“管理员 QQ”：
-战网 连接 — 使用保存凭证连接，或发起官方登录
-战网 断开 — 断开连接，保留登录凭证
-战网 会话 — 查看当前 MaiBot 会话 ID
-战网 推送 游戏 开启 1 — 开启该好友的游戏上下线通知
-战网 推送 游戏 关闭 1 — 关闭该好友的游戏上下线通知
-战网 推送 战网 开启 1 — 开启该好友的战网上下线通知
-战网 推送 战网 关闭 1 — 关闭该好友的战网上下线通知
-战网 推送 全部 开启 1 — 开启该好友的两类通知
-战网 推送 全部 关闭 1 — 关闭该好友的两类通知
+/战网 连接 — 使用保存凭证连接，或发起官方登录
+/战网 断开 — 断开连接，保留登录凭证
+/战网 会话 — 查看当前 MaiBot 会话 ID
+/战网 推送 游戏 开启 1 — 开启该好友的游戏上下线通知
+/战网 推送 游戏 关闭 1 — 关闭该好友的游戏上下线通知
+/战网 推送 战网 开启 1 — 开启该好友的战网上下线通知
+/战网 推送 战网 关闭 1 — 关闭该好友的战网上下线通知
+/战网 推送 全部 开启 1 — 开启该好友的两类通知
+/战网 推送 全部 关闭 1 — 关闭该好友的两类通知
 
 “打开”与“开启”等效；1 可换成好友序号或完整 BattleTag（昵称#编号）。
-使用序号前先在当前会话发送“战网 好友”，序号 30 分钟有效；插件重载后需重新查询。
+使用序号前先在当前会话发送“/战网 好友”，序号 30 分钟有效；插件重载后需重新查询。
 推送仍需配置对应通知接收白名单和上下线开关，命令与 WebUI 选择同步。
 公开命令受查询黑名单限制。登录请求、导入/导出凭证和退出账号请在 WebUI 操作。"""
 
@@ -44,6 +57,22 @@ else:
     from bnet.client import BnetClient
     from bnet.notify import PresenceTracker, targets
     from bnet.storage import Store
+
+
+def _field(obj, key):
+    return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
+
+
+def _component_type(component):
+    return _field(component, "type") or _field(component, "format_name")
+
+
+def _component_field(component, key):
+    data = _field(component, "data")
+    if key == "text" and isinstance(data, str):
+        return data
+    value = _field(data, key)
+    return _field(component, key) if value is None else value
 
 
 def ui(label: str) -> dict:
@@ -389,20 +418,76 @@ class BattleNetPlugin(MaiBotPlugin):
         if selector.isdecimal():
             saved = self.friend_lists.get(context)
             if not saved or saved[0] != client.owner or time.monotonic() - saved[2] > 1800:
-                raise ValueError("请先在当前会话发送“战网 好友”，再使用其中的序号（30 分钟有效）。")
+                raise ValueError("请先在当前会话发送“/战网 好友”，再使用其中的序号（30 分钟有效）。")
             index = int(selector)
             if not 1 <= index <= len(saved[1]):
-                raise ValueError("好友序号超出范围，请重新查询“战网 好友”。")
+                raise ValueError("好友序号超出范围，请重新查询“/战网 好友”。")
             peer = saved[1][index - 1]
             if peer not in client.friends:
-                raise ValueError("该好友已不在当前名单，请重新查询“战网 好友”。")
+                raise ValueError("该好友已不在当前名单，请重新查询“/战网 好友”。")
             return client.friends[peer]
         matches = [friend for friend in client.friends.values() if friend.get("battle_tag", "").casefold() == selector.casefold()]
         if len(matches) != 1:
             raise ValueError("未找到唯一好友，请使用完整 BattleTag（昵称#编号），或先查询名单后使用序号。")
         return matches[0]
 
-    @Command("battlenet_control", pattern=r"^/?战网(?:\s+(?P<operation>状态|连接|断开|好友|会话|全部命令)|\s+(?P<friends_operation>好友的好友)\s+(?P<friends_selector>\S[^\r\n]{0,119}?)|\s+(?P<push_operation>推送)\s+(?P<category>游戏|战网|全部)\s+(?P<switch>开启|打开|关闭)\s+(?P<friend_selector>\S[^\r\n]{0,119}?))?\s*$")
+    @HookHandler("chat.receive.after_process", name="battlenet_at_command_rewrite",
+                 description="将明确提及机器人的战网命令重写为斜杠命令", mode=HookMode.BLOCKING)
+    async def battlenet_at_command_rewrite(self, message: Mapping | None = None, **kwargs) -> dict:
+        unchanged = {"action": "continue"}
+        if not self.config.plugin.enabled or not isinstance(message, Mapping):
+            return unchanged
+        raw_text = message.get("processed_plain_text")
+        if not isinstance(raw_text, str) or any(char in raw_text for char in LINE_BREAKS):
+            return unchanged
+        text = raw_text.strip(HORIZONTAL_SPACE)
+        if not text:
+            return unchanged
+
+        raw_message = message.get("raw_message")
+        components = raw_message if isinstance(raw_message, list) else _field(raw_message, "components")
+        if not isinstance(components, (list, tuple)):
+            components = ()
+        account_id = str(message.get("account_id") or "")
+        has_at = False
+        for component in components:
+            if _component_type(component) == "at":
+                if not account_id or str(_component_field(component, "target_user_id") or "") != account_id:
+                    return unchanged
+                has_at = True
+        if has_at:
+            stripped_bot_at = False
+            for component in components:
+                kind = _component_type(component)
+                if kind == "text" and not str(_component_field(component, "text") or "").strip(HORIZONTAL_SPACE):
+                    continue
+                if kind != "at":
+                    break
+                name = (_component_field(component, "target_user_cardname")
+                        or _component_field(component, "target_user_nickname") or account_id)
+                prefix = f"@{name}"
+                if not text.startswith(prefix):
+                    break
+                remainder = text[len(prefix):]
+                if remainder and remainder[0] not in HORIZONTAL_SPACE:
+                    break
+                text = remainder.lstrip(HORIZONTAL_SPACE)
+                stripped_bot_at = True
+            if not stripped_bot_at:
+                return unchanged
+        elif message.get("is_at") is True or message.get("is_mentioned") is True:
+            text = re.sub(rf"^(?:@\S+[{HORIZONTAL_SPACE}]+)+", "", text)
+        else:
+            return unchanged
+
+        bare_cmd = text[1:].lstrip(HORIZONTAL_SPACE) if text.startswith("/") and not text.startswith("//") else text
+        if not BARE_COMMAND_RE.fullmatch(bare_cmd):
+            return unchanged
+        updated = dict(message)
+        updated["processed_plain_text"] = "/" + bare_cmd
+        return {"action": "continue", "modified_kwargs": {"message": updated}}
+
+    @Command("battlenet_control", pattern=COMMAND_PATTERN, aliases=[])
     async def command_control(self, operation: str = "状态", stream_id: str = "", user_id: str = "",
                               platform: str = "", group_id: str = "", matched_groups: dict | None = None,
                               category: str = "", switch: str = "", friend_selector: str = "", friends_selector: str = "", **kwargs):
