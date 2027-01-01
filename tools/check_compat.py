@@ -7,6 +7,7 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 import tempfile
 import sys
 import tomllib
@@ -15,7 +16,11 @@ import unittest
 import importlib.util
 from pathlib import Path
 from typing import Any, Dict, List
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
+from urllib.parse import urlsplit
+
+from packaging.version import Version
+from pydantic import HttpUrl
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -214,15 +219,23 @@ def main():
         or isinstance(node, ast.ClassDef) and node.name == "ManifestValidator"))
     raw_manifest = json.loads((ROOT / "_manifest.json").read_text("utf-8"))
     manifest = manifest_models.PluginManifest.model_validate(raw_manifest)
-    assert manifest.id == "local.battlenet" and manifest.version == "0.2.8"
+    assert manifest.id == "local.battlenet" and manifest.version == "0.2.9"
     assert sys.modules["_maibot_plugin_local_battlenet.bnet"].__version__ == manifest.version
     assert manifest.plugin_type == "game"
     assert manifest.display.icon.type == "local"
-    assert (ROOT / manifest.display.icon.value).is_file()
+    icon = (ROOT / manifest.display.icon.value).resolve()
+    assert icon.is_relative_to(ROOT) and icon.suffix == ".svg" and icon.is_file()
+    for url in (raw_manifest["urls"]["repository"], raw_manifest["author"]["url"]):
+        parsed = urlsplit(url)
+        assert parsed.hostname and parsed.username is None and not re.search(r"[\s\\]", url)
+        hostname = HttpUrl(url).host
+        assert hostname and (hostname.startswith("[") or all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in hostname.removesuffix(".").split(".")))
     assert manifest.host_application.min_version == "1.4.8"
-    assert manifest.host_application.max_version == "1.5.0"
+    assert manifest.host_application.max_version == "1.5.99"
     assert manifest.sdk.min_version == "2.23.0"
-    assert manifest.sdk.max_version == "2.24.0"
+    assert manifest.sdk.max_version == "2.99.99"
     host_ok, host_msg = manifest_models.VersionComparator.is_in_range(
         host_version, manifest.host_application.min_version, manifest.host_application.max_version)
     assert host_ok, f"Host {host_version} out of range: {host_msg}"
@@ -253,7 +266,7 @@ def main():
         inspect.signature(method).bind(**examples.get(name, {}))
         binding.validate_args(examples.get(name, {}))
     config_schema = instance.get_webui_config_schema(plugin_id=manifest.id, plugin_version=manifest.version)
-    assert config_schema["sections"]
+    assert len(config_schema["sections"]) == 4
     for section in config_schema["sections"].values():
         assert any("\u4e00" <= ch <= "\u9fff" for ch in section["title"])
         for field in section["fields"].values():
@@ -341,13 +354,26 @@ def main():
             return {"sent": True, "message_id": "receipt", "post_delivery_errors": ["history_write_skipped"]}
         return {"sent": True, "message_id": "receipt"}
     context = types.SimpleNamespace(call_capability=capability)
-    instance._ctx = types.SimpleNamespace(chat=ChatCapability(context), send=SendCapability(context))
+    open_session = AsyncMock(wraps=ChatCapability(context).open_session)
+    instance._ctx = types.SimpleNamespace(chat=types.SimpleNamespace(open_session=open_session), send=SendCapability(context))
     asyncio.run(instance._send_notification("qq:123", "凭证失效提醒"))
     asyncio.run(instance._send_notification("qqgroup:456", "好友状态提醒"))
+    assert open_session.await_args_list == [
+        call(platform="qq", chat_type="private", user_id="123"),
+        call(platform="qq", chat_type="group", group_id="456"),
+    ]
     assert calls[0] == ("chat.open_session", {"platform": "qq", "chat_type": "private", "user_id": "123",
         "group_id": "", "account_id": "", "scope": ""})
     assert calls[2][1]["group_id"] == "456" and calls[2][1]["chat_type"] == "group"
-    print(f"PASS SDK {sdk_version} private/group notification capability calls and send receipts")
+    assert calls[3][0] == "send.text" and calls[3][1]["text"] == "好友状态提醒"
+    receipt = asyncio.run(instance.ctx.send.text("好友状态提醒", "notify-session", return_details=True))
+    assert receipt["sent"] is True and receipt["post_delivery_errors"] == ["history_write_skipped"]
+    print(f"PASS SDK {sdk_version} explicit private/group notifications and post_delivery_errors")
+    if Version(sdk_version) >= Version("2.25.0"):
+        asyncio.run(ChatCapability(context).open_session(platform="qq", group_id="456"))
+        name, params = calls[-1]
+        assert name == "chat.open_session" and params["group_id"] == "456" and "chat_type" not in params
+        print(f"PASS SDK {sdk_version} omitted chat_type preserves Host inference")
     if args.run_tests:
         result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover(str(ROOT / "tests")))
         if not result.wasSuccessful():
